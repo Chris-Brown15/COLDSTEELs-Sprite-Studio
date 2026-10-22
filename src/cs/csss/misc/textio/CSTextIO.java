@@ -50,6 +50,7 @@ public final class CSTextIO implements AutoCloseable {
 	 * @throws IOException if filepath does not exist.
 	 * @throws NullPointerException if {@code filepath} is <code>null</code>.
 	 */
+	@SuppressWarnings("resource")
 	public static CSTextIO createReader(File file) throws IOException {
 		
 		CSTextIO reader = new CSTextIO();
@@ -84,12 +85,13 @@ public final class CSTextIO implements AutoCloseable {
 	 * @throws IOException if creating the file described by {@code filepath} fails.
 	 * @throws NullPointerException if {@code filepath} is <code>null</code>. 
 	 */
+	@SuppressWarnings("resource")
 	public static CSTextIO createWriter(File file) throws IOException {
 	
 		CSTextIO writer = new CSTextIO();
 		Objects.requireNonNull(file);
-		if(!file.exists()) file.createNewFile();
-		writer.writer = new BufferedWriter(new FileWriter(file));
+		if(!file.exists()) file.createNewFile();		
+		writer.writer = new BufferedWriter(new FileWriter(file));		
 		return writer;
 		
 	}	

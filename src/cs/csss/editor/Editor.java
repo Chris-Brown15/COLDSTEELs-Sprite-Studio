@@ -356,17 +356,35 @@ public class Editor implements SCShutDown {
 		
 		events.add(event);
 
-		if(event.isTransientEvent) pushFreeEventEvent(event); 		
+		if(event.isTransientEvent) pushFreeEventEvent(event);
 		else {
-			
+
+			//a new action invalidates anything that was undone, redoing those events would apply them to a state they weren't made for
+			clearRedoStack();
 			CSSSEvent oldEvent = undos.push(event);
-			System.out.println(undos.size());
 			handleEjectedEvent(oldEvent , true);
 			
 		}
 
 	}
 	
+	/**
+	 * Empties the redo stack, freeing the memory of any events which should be shut down once they can no longer be redone.
+	 */
+	private void clearRedoStack() {
+
+		if(redos.size() == 0) return;
+
+		CSSSEvent x;
+		while((x = redos.queue.get()) != null) if(x instanceof CSSSMemoryEvent asMemoryEvent && asMemoryEvent.isAny(SHUTDOWN_ON_REMOVE_FROM_REDO)) {
+
+			if(asMemoryEvent.isRenderEvent) rendererPost(() -> asMemoryEvent.onStackClear(false));
+			else asMemoryEvent.onStackClear(false);
+
+		}
+
+	}
+
 	/**
 	 * Receives all events ejected from either the undo or redo stack. When an event is ejected, it is checked for being a 
 	 * {@link CSSSMemoryEvent}, in which case the semantics for shutting down events containing memory are carried out. 
@@ -538,8 +556,8 @@ public class Editor implements SCShutDown {
 		if(currentBrush instanceof CSSSModifyingBrush asModifying) {
 			
 			int radius = asModifying.radius();
-			if(Control.DECREASE_BRUSH_SIZE.struck()) asModifying.radius(radius + 1);
-			if(Control.INCREASE_BRUSH_SIZE.struck() && radius > 0) asModifying.radius(radius - 1);
+			if(Control.INCREASE_BRUSH_SIZE.struck() && radius < maxBrushRadius()) asModifying.radius(radius + 1);
+			if(Control.DECREASE_BRUSH_SIZE.struck() && radius > 0) asModifying.radius(radius - 1);
 			
 		}
 				
@@ -668,7 +686,7 @@ public class Editor implements SCShutDown {
 		
 		int[] indices = current.worldCoordinateToPixelIndices(asWorld);
 		//if the cursor is within the palette texture itself
-		if(indices[0] >= 0 && indices[1] >= 0 && indices[0] < current.width() && indices[1] <= current.height()) {
+		if(indices[0] >= 0 && indices[1] >= 0 && indices[0] < current.width() && indices[1] < current.height()) {
 			
 			paletteXIndex = indices[0];
 			paletteYIndex = indices[1];			
@@ -686,7 +704,7 @@ public class Editor implements SCShutDown {
 		 			ColorPixel inPalette = current.get(paletteXIndex, paletteYIndex);
 		 			if(inPalette.compareTo(currentColor) != 0) { 
 		 				
-		 				eventPush(new ModifyPaletteDirectEvent(current , paletteXIndex , paletteYIndex , currentColor));
+		 				eventPush(new ModifyPaletteDirectEvent(project() , current , paletteXIndex , paletteYIndex , currentColor));
 		 				
 		 			}
 
@@ -990,8 +1008,11 @@ public class Editor implements SCShutDown {
 	 */
 	public void setSelectedColor(ColorPixel other) {
 		
+		CSSSProject project = engine.currentProject();
+		if(project == null) return;
+
 		byte zero = (byte)0;
-		switch(engine.currentProject().getChannelsPerPixelOfCurrentLayer()) {
+		switch(project.getChannelsPerPixelOfCurrentLayer()) {
 			case 1 -> setSelectedColor(other.r() , zero , zero , zero);
 			case 2 -> setSelectedColor(other.r() , other.g() , zero , zero);
 			case 3 -> setSelectedColor(other.r() , other.g() , other.b() , zero);
@@ -1066,18 +1087,27 @@ public class Editor implements SCShutDown {
 
 		if(!Engine.isDebug()) throw new DebugDisabledException(this);
 		
-		engine.renderer().post(() -> {
-			
-			CSSSProject project = new CSSSProject(engine , "debug proj" , 4);
-			project.initialize();			
-			project.createVisualLayer("Layer 1");
-			project.createVisualLayer("Layer 2");
-			project.createNonVisualLayer("Nonvisual" , 2);			
-			project.createAnimation("Default Animation");			
-			project.createArtboard(100 , 100);					
-			setCurrentProject(project);
-			
-		});
+		try {
+
+			//built on the render thread, but made current here so the previous project's events are cleared on this thread
+			setCurrentProject(rendererMake(() -> {
+
+				CSSSProject project = new CSSSProject(engine , "debug proj" , 4);
+				project.initialize();
+				project.createVisualLayer("Layer 1");
+				project.createVisualLayer("Layer 2");
+				project.createNonVisualLayer("Nonvisual" , 2);
+				project.createAnimation("Default Animation");
+				project.createArtboard(100 , 100);
+				return project;
+
+			}).get());
+
+		} catch (InterruptedException | ExecutionException e) {
+
+			e.printStackTrace();
+
+		}
 	
 	}
 
@@ -1458,7 +1488,8 @@ public class Editor implements SCShutDown {
 	 */
 	public boolean isCurrentAnimation(Animation animation) {
 		
-		return engine.currentProject().currentAnimation() == animation;
+		CSSSProject project = engine.currentProject();
+		return project != null && project.currentAnimation() == animation;
 		
 	}
 	

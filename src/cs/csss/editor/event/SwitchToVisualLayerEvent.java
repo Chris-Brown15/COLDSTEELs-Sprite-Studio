@@ -53,7 +53,7 @@ import cs.csss.project.VisualLayer;
 		if(!sameTypes) {
 			
 			artboard.setToCheckeredBackground();
-			artboard.showAllVisualLayers();
+			artboard.showAllNonHiddenVisualLayers();
 			
 		}
 		

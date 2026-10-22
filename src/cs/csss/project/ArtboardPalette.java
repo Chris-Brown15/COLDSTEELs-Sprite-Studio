@@ -25,6 +25,7 @@ import java.nio.ByteBuffer;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.EmptyStackException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 
@@ -65,7 +66,15 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	private int	glDataFormat , pixelSizeBytes , paletteWidth = MAX_WIDTH , paletteHeight = MAX_HEIGHT;
 	
 	private volatile ByteBuffer paletteMemory;
-	
+
+	private boolean warnedFull = false;
+
+	/**
+	 * Maps a packed color (see {@link #packColor(ColorPixel)}) to the lowest used slot holding it, so color searches don't scan the whole
+	 * palette. Only slots in the used region (below {@link #usedSlots()}) are indexed, excluding the two checkered background slots.
+	 */
+	private final HashMap<Integer , Integer> colorSlots = new HashMap<>();
+
 	/**
 	 * For these arrays, if there is an alpha channel available, it will contain either -1 or 0 depending upon if the background is 
 	 * visible. In the case there is no alpha value, the background will always be visible
@@ -139,26 +148,30 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	}
 	
 	void put(ColorPixel pixelData) {
-		
+
+		//never wrap around and overwrite existing colors, pixels may still reference them
+		if(isFull()) {
+
+			syserrln("This palette is full, the color was not added.");
+			return;
+
+		}
+
+		int slot = usedSlots();
 		put(currentCol , currentRow , pixelData);
-		
+
 		currentCol++;
-		
+
 		if(currentCol == paletteWidth) {
-			
+
 			currentRow++;
 			currentCol = 0;
-			
+
 		}
-		
-		if(currentRow == paletteHeight) {
-			
-			syserrln("Too many colors have been added to this palette, resetting palette.");
-			currentRow = 0;
-			currentCol = 3;
-			
-		}
-		
+
+		//the slot only becomes part of the used region now, so index it after advancing
+		indexSlot(slot);
+
 //		if(currentRow == paletteHeight) {
 //
 //			paletteHeight += resizeInterval;
@@ -206,13 +219,20 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 */
 	public void put(int xIndex , int yIndex , ColorPixel writeThis) {
 
+		int slot = yIndex * paletteWidth + xIndex;
+		//direct edits can overwrite a used slot, so keep the color index in sync with its new color
+		boolean inUsedRegion = slot < usedSlots();
+		if(inUsedRegion) unindexSlot(slot);
+
 		try(MemoryStack stack = MemoryStack.stackPush()) {
-			
+
 			//buffer this into the CPU buffer
 			int position = paletteMemory.position();
 			paletteMemory.position(yIndex * paletteWidth * pixelSizeBytes + xIndex * pixelSizeBytes);
 			ColorPixel.buffer(paletteMemory , writeThis , pixelSizeBytes);
 			paletteMemory.position(position);
+
+			if(inUsedRegion) indexSlot(slot);
 
 			ByteBuffer imageDataAsPtr = stack.malloc(pixelSizeBytes);
 			ColorPixel.buffer(imageDataAsPtr, writeThis, pixelSizeBytes);			
@@ -250,15 +270,71 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	public LookupPixel putOrGetColors(ColorPixel colors) {
 	
 		LookupPixel indices = getIndicesOfColor(colors);
-		if(indices == null) { 
-			
-			indices = new IndexPixel(currentCol , currentRow);
-			put(colors);
-			
-		}
-		
+		if(indices != null) return indices;
+
+		//no room for a new color, so use the closest existing one rather than overwriting anything
+		if(isFull()) return getIndicesOfNearestColor(colors);
+
+		indices = new IndexPixel(currentCol , currentRow);
+		put(colors);
 		return indices;
-		
+
+	}
+
+	/**
+	 * Returns whether every position of this palette has been filled by {@link ArtboardPalette#put(ColorPixel) put}.
+	 *
+	 * @return Whether this palette has no room for new colors.
+	 */
+	public boolean isFull() {
+
+		return currentRow >= paletteHeight;
+
+	}
+
+	/**
+	 * Returns the indices of the color in this palette closest to {@code color}. The two checkered background colors are never
+	 * returned.
+	 *
+	 * @param color the color to approximate
+	 * @return Indices of the color closest to {@code color}.
+	 */
+	private LookupPixel getIndicesOfNearestColor(ColorPixel color) {
+
+		if(!warnedFull) {
+
+			syserrln("This palette is full, new colors will be replaced with the closest existing color.");
+			warnedFull = true;
+
+		}
+
+		int numberColors = (currentRow * paletteWidth) + currentCol;
+		int nearest = 2;
+		long nearestDistance = Long.MAX_VALUE;
+
+		//starts at 2 to skip the background colors
+		for(int i = 2 ; i < numberColors ; i++) {
+
+			int base = i * pixelSizeBytes;
+			long distance = 0;
+			for(int j = 0 ; j < channelsPerPixel ; j++) {
+
+				int difference = Byte.toUnsignedInt(paletteMemory.get(base + j)) - Byte.toUnsignedInt(color.i(j));
+				distance += difference * difference;
+
+			}
+
+			if(distance < nearestDistance) {
+
+				nearestDistance = distance;
+				nearest = i;
+
+			}
+
+		}
+
+		return new IndexPixel(nearest % paletteWidth , nearest / paletteWidth);
+
 	}
 			
 	/**
@@ -274,24 +350,91 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 * @return The indices of {@code color} in this palette if found, or <code>null</code> otherwise.
 	 */
 	public LookupPixel getIndicesOfColor(ColorPixel color) {
-		
-		boolean foundMatch = false;
-		short row = 0 , col = 0;
 
-		PalettePixel currentPixel = null;
-		
-		//iterate over palette
-		FindMatch: for(; row <= currentRow ; row++) for(; col < currentCol ; col++) {
-			
-			currentPixel = new PalettePixel(paletteMemory , col , row);
-			if(foundMatch = currentPixel.compareTo(color) == 0) break FindMatch;
-			
+		Integer slot = colorSlots.get(packColor(color));
+		return slot == null ? null : new IndexPixel(slot % paletteWidth , slot / paletteWidth);
+
+	}
+
+	/**
+	 * Returns the number of slots that have been filled sequentially by {@link #put(ColorPixel)}.
+	 *
+	 * @return Number of used slots of this palette.
+	 */
+	private int usedSlots() {
+
+		return currentRow * paletteWidth + currentCol;
+
+	}
+
+	/**
+	 * Packs the channels of {@code color} this palette uses into one {@code int}, the key for {@link #colorSlots}.
+	 *
+	 * @param color a color
+	 * @return Packed form of {@code color}.
+	 */
+	private int packColor(ColorPixel color) {
+
+		int packed = 0;
+		for(int i = 0 ; i < channelsPerPixel ; i++) packed = (packed << 8) | Byte.toUnsignedInt(color.i(i));
+		return packed;
+
+	}
+
+	/**
+	 * Packs the color stored in the palette at {@code slot} the same way as {@link #packColor(ColorPixel)}.
+	 *
+	 * @param slot row-major slot index
+	 * @return Packed form of the color at {@code slot}.
+	 */
+	private int packSlot(int slot) {
+
+		int base = slot * pixelSizeBytes;
+		int packed = 0;
+		for(int i = 0 ; i < channelsPerPixel ; i++) packed = (packed << 8) | Byte.toUnsignedInt(paletteMemory.get(base + i));
+		return packed;
+
+	}
+
+	/**
+	 * Adds the color currently stored at {@code slot} to the color index, keeping the lowest slot if the color is already indexed.
+	 *
+	 * @param slot row-major slot index in the used region
+	 */
+	private void indexSlot(int slot) {
+
+		/*
+		 * The checkered background slots are never found by color. Export hides them by zeroing their alpha, so a user color that happens
+		 * to equal a checker color must get its own slot or it would vanish from exports. Background lookups use the slots directly.
+		 */
+		if(slot < 2) return;
+		colorSlots.merge(packSlot(slot) , slot , Math::min);
+
+	}
+
+	/**
+	 * Removes the color currently stored at {@code slot} from the color index, if that slot is the one indexed for it. Must be called
+	 * before the slot is overwritten.
+	 *
+	 * @param slot row-major slot index in the used region
+	 */
+	private void unindexSlot(int slot) {
+
+		int key = packSlot(slot);
+		Integer indexed = colorSlots.get(key);
+		if(indexed == null || indexed != slot) return;
+
+		colorSlots.remove(key);
+
+		//a later slot may hold the same color, and it should still be found. Indexed slots are the lowest, so only look above this one.
+		int used = usedSlots();
+		for(int i = slot + 1 ; i < used ; i++) if(packSlot(i) == key) {
+
+			colorSlots.put(key , i);
+			return;
+
 		}
-				  	
-		if(!foundMatch) return null;
 
-		return new IndexPixel(col , row);
-				
 	}
 		
 	/**
@@ -422,18 +565,22 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 */
 	@RenderThreadOnly public void popRecentColor() {
 		
+		if(currentCol == 0 && currentRow == 0) throw new EmptyStackException();
+
+		//the popped slot leaves the used region, so its color must no longer be found
+		unindexSlot(usedSlots() - 1);
+
+		//step back to the most recently added color first, then clear it
+		if(currentCol == 0) {
+
+			currentCol = (short)(paletteWidth - 1);
+			currentRow--;
+
+		} else currentCol--;
+
 		byte tff = (byte) 0xff;
 		PalettePixel defaultColor = new PalettePixel(tff , tff , tff , tff);
 		put(currentCol , currentRow , defaultColor);
-		
-		currentCol--;
-		if(currentCol < 0) {
-			
-			currentCol = (short)(paletteWidth - 1);
-			currentRow--;
-			if(currentRow < 0) throw new EmptyStackException();
-			
-		}		
 		
 	}
 	
@@ -528,7 +675,8 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
  	 */
  	public ColorPixel get(LookupPixel indices) {
  		
- 		return get(indices.lookupX() , indices.lookupY());
+ 		//lookups are stored as bytes, so indices of 128 and above come back negative unless read unsigned
+ 		return get(indices.unsignedLookupX() , indices.unsignedLookupY());
  		
  	}
  	

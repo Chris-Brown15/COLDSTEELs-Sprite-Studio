@@ -226,45 +226,9 @@ public class SelectionAreaRender implements SCShutDown {
 		int maxCol = indices[0] + operationalWidth;
 		
 		Layer active = current.activeLayer();
-			
-		if(current.isActiveLayerVisual()) {
-			
-			VisualLayer activeVisual = (VisualLayer)active;
-			int activeLayerRank = current.getLayerRank(activeVisual);
-			
-			for(int row = indices[1] ; row < maxRow ; row++) for(int col = indices[0] ; col < maxCol ; col++) {
-				
-				if(!activeVisual.containsModificationTo(col, row) || current.isUpperRankLayerModifying(activeLayerRank, col, row)) continue;
-				
-				//this is a layer who is lower ranked than the active one but higher than any others below it
-				VisualLayer nextHighest = current.getHighestLowerRankLayerModifying(activeLayerRank, col, row);
-				if(nextHighest == null) { 
-					
-					current.writeToIndexTexture(col, row, 1, 1, current.getBackgroundColor(col, row));
-					continue;
-					
-				}
-				
-				//cant be null
-				LayerPixel nextHighestModification = nextHighest.get(col, row);
-				current.writeToIndexTexture(col, row, 1, 1, current.getColorPointedToBy(nextHighestModification));
-				
-			}
-			
-		} else {
-			
-			NonVisualLayer activeNonVisual = (NonVisualLayer)active;
-			
-			for(int row = indices[1] ; row < maxRow ; row++) for(int col = indices[0] ; col < maxCol ; col++) {
-				
-				if(!activeNonVisual.containsModificationTo(col, row)) continue;
-				current.writeToIndexTexture(col, row, 1, 1, current.getBackgroundColor(col, row));
-								
-			}			
-			
-		}		
-
 		active.remove(indices[0], indices[1] , operationalWidth , operationalHeight);
+		//whatever is beneath the removed pixels shows through, blended as usual
+		current.refreshImage(indices[0], indices[1] , operationalWidth , operationalHeight);
 		
 	}
 	

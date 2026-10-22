@@ -52,9 +52,12 @@ public class FilePanel {
 		ui.positioner.height(70);
 		ui.flags |= UI_TITLED|UI_BORDERED|UI_UNSCROLLABLE;
 		
-		SCMenuBar menuBar = ui.new SCDynamicRow().new SCMenuBar(); 
+		SCRow menuBarRow = ui.new SCRow(30);
+		menuBarRow.pushWidth(40).pushWidth(40).pushWidth(60).pushWidth(50);
+		SCMenuBar menuBar = menuBarRow.new SCMenuBar(); 
 		 
-		SCMenu fileMenu = menuBar.new SCMenu(nuklear , "File" , 100 , 400),
+		SCMenu 
+			fileMenu = menuBar.new SCMenu(nuklear , "File" , 100 , 400),
 			editMenu = menuBar.new SCMenu(nuklear , "Edit" , 200 , 400),
 			projectMenu = menuBar.new SCMenu(nuklear , "Project" , 230 , 400),
 			optionsMenu = menuBar.new SCMenu(nuklear , "Options" , 349 , 400);

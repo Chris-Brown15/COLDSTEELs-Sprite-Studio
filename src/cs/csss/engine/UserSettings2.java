@@ -24,7 +24,16 @@ import cs.csss.project.io.CTSPFile;
  */
 class UserSettings2 {
 
-	private static final String fileName = "user settings2";	
+	private static final String fileName = "user settings2";
+
+	/**
+	 * Maps names of controls in older settings files to their current names. The old brush size controls had swapped names, so the
+	 * old "Increase Brush Size" key actually shrank the brush.
+	 */
+	private static final Map<String , String> RENAMED_CONTROLS = Map.of(
+		"Increase Brush Size" , "Brush Size Down" ,
+		"Decrease Brush Size" , "Brush Size Up"
+	);
 	private static final CSFolder directory = CSFolder.getRoot("program");
 
 	private static final String
@@ -186,8 +195,10 @@ class UserSettings2 {
 			
 			for(Control x : Control.controls) mapControls.put(x.name, x);
 			for(Entry<String , String> x : entries) {
-				
-				Control currentControl = mapControls.remove(x.getKey());
+
+				Control currentControl = mapControls.remove(RENAMED_CONTROLS.getOrDefault(x.getKey() , x.getKey()));
+				//a control that no longer exists must not stop the rest of the settings from loading
+				if(currentControl == null) continue;
 				String fileControlValue = x.getValue();
 				currentControl.isKeyboard = fileControlValue.endsWith("K");
 				currentControl.key = Integer.parseInt(fileControlValue, 0, fileControlValue.length() - 1, 10);

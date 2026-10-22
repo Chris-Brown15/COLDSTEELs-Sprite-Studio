@@ -55,7 +55,7 @@ import cs.csss.project.CSSSProject;
 		project.forEachArtboard(artboard -> {
 			
 			artboard.setToCheckeredBackground();
-			artboard.showAllVisualLayers();
+			artboard.showAllNonHiddenVisualLayers();
 			
 		});
 		

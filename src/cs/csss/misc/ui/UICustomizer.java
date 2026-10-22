@@ -1,5 +1,6 @@
 package cs.csss.misc.ui;
 
+import cs.csss.engine.Engine;
 import static org.lwjgl.opengl.GL30C.glClearColor;
 
 import static sc.core.ui.SCUIConstants.*;
@@ -819,8 +820,9 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 		});
 		
 		finishRow.new SCButton("Cancel" , () -> {
-			
-			shutDown();
+
+			//deferred because this runs during this UI's own layout, which would then touch freed elements and memory
+			Engine.THE_TEMPORAL.onTrue(() -> true , this::shutDown);
 			onFinish();
 			finished = true;
 			isOpen = false;

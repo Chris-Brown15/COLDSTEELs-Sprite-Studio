@@ -29,7 +29,7 @@ import cs.csss.project.CSSSProject;
 		
 		initiallyAddArtboard = !project.currentAnimation().hasArtboard(source);
 		
-		if(initiallyAddArtboard) assert project.isCopy(source) : "This given artboard must not be a shallow copy";
+		if(initiallyAddArtboard) assert !project.isCopy(source) : "This given artboard must not be a shallow copy";
 
 		this.artboard = source;
 		

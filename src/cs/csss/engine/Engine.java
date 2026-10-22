@@ -113,7 +113,6 @@ import sc.core.SCGLFWWindow;
 import sc.core.SCShutDown;
 import sc.core.binary.SCGraphic;
 import sc.core.binary.SCTTF;
-import sc.core.graphics.SCOpenGLRenderer;
 import sc.core.graphics.SCOrthographicCamera;
 import sc.core.graphics.nanovg.SCCoordinateSpace;
 import sc.core.graphics.nanovg.SCNanoVG;
@@ -179,7 +178,12 @@ public final class Engine implements SCShutDown {
 	/**
 	 * Display creation constants.
 	 */
-	private static final boolean MULTITHREAD_RENDERER = false , SHOW_WINDOW_ON_START = true;
+	private static final boolean SHOW_WINDOW_ON_START = true;
+
+	/**
+	 * Whether the renderer runs in its own thread. Enabled with the {@code -mt} argument.
+	 */
+	private static boolean multithreadRenderer = false;
 	
 	/**
 	 * Containers for program files and assets.
@@ -237,6 +241,7 @@ public final class Engine implements SCShutDown {
 		if(!args.isEmpty()) sysDebugln("args: " + args);
 		if(args.contains("-d")) preinitializeDebug();
 		if(args.contains("-ns")) useSteam = false;
+		if(args.contains("-mt")) multithreadRenderer = true;
 
 		stbi_flip_vertically_on_write(true);
 		SCGraphic.setFlipVerticallyOnLoad(false);
@@ -292,6 +297,19 @@ public final class Engine implements SCShutDown {
 	}
 	
 	/**
+	 * Returns whether Steam is initialized, notifying the user that Steam features are unavailable if it is not.
+	 *
+	 * @return {@code true} if Steam is initialized.
+	 */
+	private boolean checkSteamAvailable() {
+
+		if(isSteamInitialized()) return true;
+		newNotificationBox("Steam Unavailable" , "Steam is not running, so Workshop features cannot be used.");
+		return false;
+
+	}
+
+	/**
 	 * Returns whether the given string {@code equals} any elements of {@link Engine#reservedScriptNames}.
 	 * 
 	 * @param name name of a script
@@ -339,6 +357,7 @@ public final class Engine implements SCShutDown {
 	}
 	
 	private final SCDisplay<Integer> display;
+	private final CSSSRenderer renderer;
 	private final Editor editor;
 	private Future<?> renderScene;
 	
@@ -358,7 +377,7 @@ public final class Engine implements SCShutDown {
 		realtimeMode = false;
 
 	private int realtimeTargetFPS = 60;
-	private double realtimeFrameTime = 1000 / realtimeTargetFPS;
+	private double realtimeFrameTime = 1000.0 / realtimeTargetFPS;
 
  	private SCTimer frameTimer = new SCTimer();
  	
@@ -392,6 +411,7 @@ public final class Engine implements SCShutDown {
 			
 			nanoVG = null;
 			display = null;
+			renderer = null;
 			editor = null;
 			cursorDragManager = null;
 			return;
@@ -407,13 +427,15 @@ public final class Engine implements SCShutDown {
 			"COLDSTEEL's Sprite Studio", 
 			800, 
 			600, 
-			MULTITHREAD_RENDERER, 
+			multithreadRenderer,
 			SHOW_WINDOW_ON_START, 
 			111, 
 			222, 
 			333
 		);
-				
+
+		renderer = new CSSSRenderer(display.renderer());
+
 		display.nuklear().commandBufferCapacity(12 * 1024);
 		UIUtils.setFontWidthGetter(display.nuklear().font().width());
 		defaultStyle.set(display.nuklear().context().style());
@@ -459,7 +481,9 @@ public final class Engine implements SCShutDown {
 
 		SCGLFWWindow<Integer> window = display.window();
 		while(!overrideShutDown && window.persist()) {
-			
+
+			awaitFrame();
+
 			getInputs();
 			
 			controlEvents();
@@ -484,6 +508,26 @@ public final class Engine implements SCShutDown {
 		
 	}
 
+	/**
+	 * Waits for the previously enqueued frame to finish rendering. When the renderer runs in its own thread, the frame reads the UI,
+	 * camera, and project, so it must finish before the main thread processes inputs and modifies that state again.
+	 */
+	private void awaitFrame() {
+
+		if(renderScene == null) return;
+
+		try {
+
+			renderScene.get();
+
+		} catch (InterruptedException | ExecutionException e) {
+
+			e.printStackTrace();
+
+		}
+
+	}
+
 	private void renderScene() {
 		
 		if(renderScene.isDone()) { 
@@ -499,7 +543,7 @@ public final class Engine implements SCShutDown {
 		display.nuklear().update();
 		SCOrthographicCamera camera = display.camera();
 		
-		renderScene = display.renderer().post(() -> {
+		renderScene = renderer.post(() -> {
 
 			glClear(GL_COLOR_BUFFER_BIT);
 			//NanoVG modifies blending
@@ -626,7 +670,7 @@ public final class Engine implements SCShutDown {
 		if(currentProject != null && currentProject.freemoveMode()) { 
 			
 			float[] cursorWorldCoords = getCursorWorldCoords();
-			display.renderer().post(() -> currentProject.runFreemove(cursorWorldCoords));
+			renderer.post(() -> currentProject.runFreemove(cursorWorldCoords));
 			
 		}
 		
@@ -697,9 +741,9 @@ public final class Engine implements SCShutDown {
 	 * 
 	 * @return The {@link cs.ext.steamworks.UGC UGC}.
 	 */
-	public UGC UGC() { 
-		
-		return steam.UGCAPI();
+	public UGC UGC() {
+
+		return isSteamInitialized() ? steam.UGCAPI() : null;
 		
 	}
 	
@@ -754,8 +798,8 @@ public final class Engine implements SCShutDown {
 	 * @return The current artboard.
 	 */
 	public Artboard currentArtboard() {
-		
-		return currentProject.currentArtboard();
+
+		return currentProject != null ? currentProject.currentArtboard() : null;
 		
 	}
 	
@@ -775,9 +819,9 @@ public final class Engine implements SCShutDown {
 	 * 
 	 * @return The standard renderer.
 	 */
-	public SCOpenGLRenderer renderer() {
+	public CSSSRenderer renderer() {
 		
-		return display.renderer();
+		return renderer;
 		
 	}
 	
@@ -833,7 +877,14 @@ public final class Engine implements SCShutDown {
 	 */
 	public void currentProject(CSSSProject project) {
 		
-	 	if(currentProject != null) editor.eventPush(new ShutDownProjectEvent(editor , currentProject));		
+	 	if(currentProject != null) {
+
+	 		editor.eventPush(new ShutDownProjectEvent(editor , currentProject));
+	 		//events of the old project must not be undone or redone against the new one
+	 		editor.clearEventStructures();
+
+	 	}
+
 		currentProject = project;
 		
 	}
@@ -883,17 +934,10 @@ public final class Engine implements SCShutDown {
 		Engine.THE_TEMPORAL.onTrue(newProjectMenu::canFinish , () -> {
 			
 			if(newProjectMenu.get() == null) return;
-			
-			//clear out old events and shut down the previous project when making a new one
-			if(currentProject != null) {
-				
-				editor.eventPush(new ShutDownProjectEvent(editor , currentProject));
-				editor.clearEventStructures();
-			
-			}
-			
+
 			try {
-				currentProject = display.renderer().make(() -> {
+				//shuts down the previous project and clears its events
+				currentProject(renderer.make(() -> {
 					
 					CSSSProject project = new CSSSProject(
 						this , 
@@ -905,10 +949,10 @@ public final class Engine implements SCShutDown {
 					
 					project.initialize();
 					return project;
-					
-				}).get();
+
+				}).get());
 			} catch (InterruptedException | ExecutionException e) {
-				
+
 				e.printStackTrace();
 				overrideBeginShutDown("Failed to make new project", e);
 				
@@ -925,7 +969,14 @@ public final class Engine implements SCShutDown {
 		
 		if(currentProject == null) return;
 		NewAnimationMenu newAnimationMenu = new NewAnimationMenu(currentProject , display.nuklear());		
-		Engine.THE_TEMPORAL.onTrue(newAnimationMenu::isFinished, () -> currentProject.createAnimation(newAnimationMenu.get()));
+		Engine.THE_TEMPORAL.onTrue(newAnimationMenu::isFinished, () -> {
+
+			//the name is null when the menu was cancelled
+			String name = newAnimationMenu.get();
+			if(name == null || currentProject == null) return;
+			currentProject.createAnimation(name);
+
+		});
 		
 	}
 
@@ -1046,10 +1097,26 @@ public final class Engine implements SCShutDown {
 		SCBasicInputBox animationSwapTypeBox = new SCBasicInputBox(display.nuklear() , title , null , null , filter , result -> {
 			
 			if(result.equals("")) return;
-			
-			switch(type) {
-				case SWAP_BY_TIME -> frame.time(new FloatReference(Float.parseFloat(result)));
-				case SWAP_BY_UPDATES -> frame.updates(new SCIntReferencer(Integer.parseInt(result)));
+
+			try {
+
+				switch(type) {
+					case SWAP_BY_TIME -> frame.time(new FloatReference(Float.parseFloat(result)));
+					case SWAP_BY_UPDATES -> {
+
+						//SCIntReferencer(int) in the STEEL Core jar ignores its argument, so the value must be set separately
+						SCIntReferencer updates = new SCIntReferencer();
+						updates.set(Integer.parseInt(result));
+						frame.updates(updates);
+
+					}
+				}
+
+			} catch(NumberFormatException e) {
+
+				//the filter allows inputs like "." which are not numbers
+				sysDebugln(e);
+
 			}
 							
 		} , 10);
@@ -1152,6 +1219,7 @@ public final class Engine implements SCShutDown {
 		 * We use the ID to start an update, and all future updates, and once we are finished, we send the update to Steam. 
 		 */
 		
+		if(!checkSteamAvailable()) return;
 		if(SteamWorkshopItemUploadMenu.menuOpen()) return;
 		else if(WorkshopUploadHelper.newItemUpdateInProgress()) {
 			
@@ -1202,6 +1270,8 @@ public final class Engine implements SCShutDown {
 		 *  Upload the updates to the workshop item
 		 */
 		
+		if(!checkSteamAvailable()) return;
+
 		SteamWorkshopItemUpdateMenu updateMenu = new SteamWorkshopItemUpdateMenu(display.nuklear(), steam.friendsAPI() , this);
 		
 		THE_TEMPORAL.onTrue(updateMenu::readyToClose , () -> {
@@ -1330,37 +1400,37 @@ public final class Engine implements SCShutDown {
 	public void loadProject(String projectFileName , String extension) {
 		
 		try {
-			
-			switch(extension) {
-			
+
+			//the project is built on the render thread, but made current here so its events are cleared on this thread
+			CSSSProject loaded = switch(extension) {
+
 				case CTSPFile.DEFAULT_FILE_EXTENSION -> {
-					
+
 					CTSPFile file = new CTSPFile(projectFileName);
 					file.read();
-					display.renderer().post(() -> currentProject(new CSSSProject(this , file)));
-										
+					yield renderer.make(() -> new CSSSProject(this , file)).get();
+
 				}
-				
+
 				case CTSP2File.FILE_EXTENSION -> {
-					
+
 					CTSP2File file = new CTSP2File(projectFileName);
 					file.read();
-					display.renderer().post(() -> currentProject(new CSSSProject(this , file)));
-										
+					yield renderer.make(() -> new CSSSProject(this , file)).get();
+
 				}
-				
+
 				default -> throw new IllegalArgumentException(extension + " is not a known project file extension.");
-				
-			}; 
-			
-		} catch (FileNotFoundException e) {
-			
-			e.printStackTrace();
-			
-		} catch (IOException e) {
+
+			};
+
+			currentProject(loaded);
+
+		} catch (IOException | InterruptedException | ExecutionException e) {
 
 			e.printStackTrace();
-			
+			newNotificationBox("Load Failed" , "Could not load " + projectFileName + ": " + e.getMessage());
+
 		}
 
 	}
@@ -1535,8 +1605,8 @@ public final class Engine implements SCShutDown {
 			display.nuklear() , 
 			title,  
 			description , 
-			1f - widthRatio / 2f  , 
-			1f - heightRatio / 2f , 
+			.5f - widthRatio / 2f  ,
+			.5f - heightRatio / 2f ,
 			widthRatio , 
 			heightRatio , 
 			filter , 
@@ -1567,7 +1637,7 @@ public final class Engine implements SCShutDown {
 		
 		display.nuklear().context().style().set(defaultStyle);
 		if(currentTheme != null) currentTheme.shutDown();
-		display.renderer().post(() -> glClearColor(.15f , .15f , .15f , 1.0f));		
+		renderer.post(() -> glClearColor(.15f , .15f , .15f , 1.0f));		
 		currentTheme = null;
 		
 	}
@@ -1589,7 +1659,7 @@ public final class Engine implements SCShutDown {
 			CTSS reader = new CTSS(fileName , style);
 			reader.read();
 			NkColor windowColor = reader.windowColor();
-			display.renderer().post(() -> glClearColor(
+			renderer.post(() -> glClearColor(
 				(float)Byte.toUnsignedInt(windowColor.r()) / 255f ,
 				(float)Byte.toUnsignedInt(windowColor.g()) / 255f ,
 				(float)Byte.toUnsignedInt(windowColor.b()) / 255f ,
@@ -1634,7 +1704,7 @@ public final class Engine implements SCShutDown {
 
 		try {
 			
-			Future<?> undoLines = display.renderer().post(() -> currentProject.forEachNonShallowCopiedArtboard(Artboard::undoAllLines));
+			Future<?> undoLines = renderer.post(() -> currentProject.forEachNonShallowCopiedArtboard(Artboard::undoAllLines));
 			
 			try {
 
@@ -1650,16 +1720,16 @@ public final class Engine implements SCShutDown {
 //			new CTSPFile(currentProject, name).write();
 			new CTSP2File(currentProject , name).write();
 
-			display.renderer().post(() -> currentProject.forEachNonShallowCopiedArtboard(Artboard::showAllLines));
-			
-		} catch (FileNotFoundException e) {
-			
-			e.printStackTrace();
-			
 		} catch (IOException e) {
-			
+
 			e.printStackTrace();
-			
+			newNotificationBox("Save Failed" , "Could not save " + name + ": " + e.getMessage());
+
+		} finally {
+
+			//lines were removed from the artboards for saving and must come back even if saving failed
+			renderer.post(() -> currentProject.forEachNonShallowCopiedArtboard(Artboard::showAllLines));
+
 		}
 	
 	}
@@ -1747,9 +1817,10 @@ public final class Engine implements SCShutDown {
 	}
 
 	void setRealtimeTargetFPS(int newTarget) {
-		
+
+		if(newTarget <= 0) return;
 		realtimeTargetFPS = newTarget;
-		realtimeFrameTime = 1000 / realtimeTargetFPS;
+		realtimeFrameTime = 1000.0 / realtimeTargetFPS;
 		
 	}
 	
@@ -1801,7 +1872,7 @@ public final class Engine implements SCShutDown {
 		//initialization of rendering
 		try {
 			
-			display.renderer().post(() -> {
+			renderer.post(() -> {
 
 				GPUMemoryViewer.initialize();
 				
@@ -1830,7 +1901,7 @@ public final class Engine implements SCShutDown {
 		display.window().onScroll((xOffset , yOffset) -> {
 			
 			if(!isCursorHoveringUI()) camera().zoom(yOffset < 0);
-			else if (editor.isAnimationPanelShowing() && currentProject.currentAnimation() != null) { 
+			else if (editor.isAnimationPanelShowing() && currentProject != null && currentProject.currentAnimation() != null) {
 				
 				if(editor.cursorHoveringAnimationFramePanel()) editor.animationPanel().zoom(yOffset < 0);
 								
@@ -1928,13 +1999,12 @@ public final class Engine implements SCShutDown {
 		if(currentTheme != null) { 
 			
 			NkColor windowColor = currentTheme.windowColor();
-			r = windowColor.r() / 255f;
-			g = windowColor.g() / 255f;
-			b = windowColor.b() / 255f;
-			a = windowColor.a() / 255f;
-			
-			sysoutln(r , g , b , a);
-			
+			//color channels are unsigned
+			r = Byte.toUnsignedInt(windowColor.r()) / 255f;
+			g = Byte.toUnsignedInt(windowColor.g()) / 255f;
+			b = Byte.toUnsignedInt(windowColor.b()) / 255f;
+			a = Byte.toUnsignedInt(windowColor.a()) / 255f;
+
 		}
 		
 		glClearColor(r , g , b , a);
@@ -1967,7 +2037,9 @@ public final class Engine implements SCShutDown {
 	 * Sets the contents of {@code destination} to all the workshop items the user has created. 
 	 */
 	@InDevelopment public void getCreatedWorkshopItems() {
-	
+
+		if(!isSteamInitialized()) return;
+
 		THE_THREADS.submit(() -> {
 			
 		 	int accountID = steam.userAPI().getSteamID().getAccountID();
@@ -2024,7 +2096,7 @@ public final class Engine implements SCShutDown {
 			File asFile = new File(x);
 			String name = asFile.getName();
 			ImageImporter importer = new ImageImporter(x , currentProject.channelsPerPixel());
-			display.renderer().post(() -> {
+			renderer.post(() -> {
 				
 				Artboard newArtboard = currentProject.createArtboard(name, importer.width(), importer.height() , false);
 				importer.copyToArtboard(newArtboard);
@@ -2035,7 +2107,7 @@ public final class Engine implements SCShutDown {
 		});
 		
 		//will happen after all the render events are posted
-		display.renderer().post(() -> ImageImporter.clearRegisteredImportFilePaths());
+		renderer.post(() -> ImageImporter.clearRegisteredImportFilePaths());
 		
 	}
 	
@@ -2056,7 +2128,9 @@ public final class Engine implements SCShutDown {
 	 * Creates a notification box that forces the user to accept the steam workshop legal agreement.
 	 */
 	public void startWorkshopLegalAgreementPopup() {
-		
+
+		if(!checkSteamAvailable()) return;
+
 		new NotificationBox(
 			"Accept Workshop Legal Agreement" , 
 			"You need to accept the workshop legal agreement to upload to the workshop" ,
@@ -2213,7 +2287,7 @@ public final class Engine implements SCShutDown {
 		if(currentTheme != null) currentTheme.shutDown();
 		
 		SCGLFWWindow<Integer> window = display.window();
-		SCOpenGLRenderer renderer = display.renderer();
+
 		
 		window.detachContext();
 		sysDebugln("Detached render context.");

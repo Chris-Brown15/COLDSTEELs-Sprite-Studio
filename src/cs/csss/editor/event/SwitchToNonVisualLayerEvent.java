@@ -60,7 +60,7 @@ import cs.csss.project.NonVisualLayer;
 		if(project.isCopy(artboard)) project.getSource(artboard).setActiveLayer(previousLayer);
 		
 		nonVisualLayer.hide(artboard);
-		artboard.showAllVisualLayers();
+		artboard.showAllNonHiddenVisualLayers();
 		
 	}
 

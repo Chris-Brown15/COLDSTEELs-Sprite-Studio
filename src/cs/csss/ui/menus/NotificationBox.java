@@ -1,5 +1,6 @@
 package cs.csss.ui.menus;
 
+import cs.csss.engine.Engine;
 import static sc.core.ui.SCUIConstants.*;
 
 import cs.csss.ui.utils.UIUtils;
@@ -43,7 +44,8 @@ public class NotificationBox extends Dialogue {
 		ui.new SCDynamicRow().new SCButton("Okay" , () -> {
 			
 			if(onOK != null) onOK.run();
-			ui.shutDown();
+			//deferred because this may run during the UI's own layout, which would then touch freed elements
+			Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 			nuklear.removeUserInterface(ui);
 			super.onFinish();
 			

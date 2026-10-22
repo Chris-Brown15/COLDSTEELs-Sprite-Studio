@@ -19,40 +19,23 @@ public class NonVisualLayer extends Layer {
 
 	@RenderThreadOnly @Override public void hide(Artboard artboard) {
 
-		forEachModification(pixel -> {
-			
-			artboard.writeToIndexTexture(
-				pixel.textureX , 
-				pixel.textureY , 
-				1 , 
-				1 , 
-				palette , 
-				artboard.getBackgroundColor(pixel.textureX , pixel.textureY)
-			);
-			
-		});
-		
 		lines.lines.forEach(line -> line.putModsInArtboard(artboard , this));
-				
+
+		//the compositor shows the background for a hidden active nonvisual layer
 		hiding = true;
-		
+		artboard.refreshLayer(this);
+
 	}
 
 	@RenderThreadOnly @Override public void show(Artboard artboard) {
 
-		forEachModification(pixel -> {
-			
-			artboard.writeToIndexTexture(pixel.textureX, pixel.textureY, 1, 1, palette.getColorByIndices(pixel.lookupX, pixel.lookupY));
-			forEachLine(line -> line.reset(artboard));
-			
-		});
-		
 		hiding = false;
-		
+		artboard.refreshLayer(this);
+
 		lines.lines.forEach(line -> line.reset(artboard , this));
-		
+
 	}
-	
+
 	@Override public int pixelSizeBytes() {
 		
 		return bytesPerPixel;

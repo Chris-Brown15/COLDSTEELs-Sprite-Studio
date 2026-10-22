@@ -1,7 +1,6 @@
 package cs.csss.project;
 
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.project.ArtboardPalette.PalettePixel;
 
 /**
  * Visual layers are layers that contain visual data (pixels). This class implements {@link cs.csss.project.Layer Layer}, which has more 
@@ -50,63 +49,32 @@ public class VisualLayer extends Layer {
 	
 	@RenderThreadOnly @Override public void show(Artboard artboard) {
 
-		int thisRank = artboard.getLayerRank(this);
-		
-		forEachModification(pixel -> {
-			
-			//show this pixel if no layer of a greater rank is modifying that position			
-			if(!artboard.isUpperRankLayerModifying(thisRank, pixel.textureX, pixel.textureY)) {
-			
-				PalettePixel palettePixel = artboard.getColorFromIndicesOfPalette(pixel.lookupX, pixel.lookupY);
-				artboard.writeToIndexTexture(pixel.textureX, pixel.textureY, 1, 1, palettePixel);
-				
-			}
-		
-		});
-		
+		//the compositor skips hidden layers, so the flag must change before refreshing
 		hiding = false;
-		
-		forEachLine(line -> line.reset(artboard , this));
-		
+		artboard.refreshLayer(this);
+		resetLines(artboard);
+
 	}
-	
+
 	@RenderThreadOnly @Override public void hide(Artboard artboard) {
 
-		int thisRank = artboard.getLayerRank(this);
-		
-		forEachModification(pixel -> {
+		//lines are drawn into the layer while it is visible, so take them out first
+		forEachLine(line -> line.putModsInArtboard(artboard , this));
 
-			if(artboard.isUpperRankLayerModifying(thisRank, pixel.textureX, pixel.textureY)) return;
-			
-			VisualLayer modding = artboard.getHighestLowerRankLayerModifying(thisRank , pixel.textureX , pixel.textureY);
-			
-			//only worry about modifying the artboard if this pixel is visible, which is the case if:
-			if(modding != null) {
-			
-				//pixel of the layer who is now modifying if we hide the layer we're trying to hide 
-				LayerPixel moddingPixel = modding.get(pixel.textureX, pixel.textureY);
-				
-				//palette pixel pointed to by that pixel
-				PalettePixel palettePixel = artboard.getColorFromIndicesOfPalette(moddingPixel.lookupX, moddingPixel.lookupY);
-				
-				artboard.writeToIndexTexture(pixel.textureX, pixel.textureY, 1, 1, palettePixel);
-				
-			}
-			//make the pixel the default color
-			else artboard.writeToIndexTexture(
-				pixel.textureX , 
-				pixel.textureY , 
-				1 , 
-				1 , 
-				artboard.getBackgroundColor(pixel.textureX, pixel.textureY)
-			);
-			
-		});
-	
-		forEachLine(line -> line.putModsInArtboard(artboard));
-		
 		hiding = true;
-		
+		artboard.refreshLayer(this);
+
+	}
+
+	/**
+	 * Redraws this layer's lines into {@code artboard}.
+	 *
+	 * @param artboard the artboard owning this layer
+	 */
+	@RenderThreadOnly void resetLines(Artboard artboard) {
+
+		forEachLine(line -> line.reset(artboard , this));
+
 	}
 	
 	@Override public int pixelSizeBytes() {

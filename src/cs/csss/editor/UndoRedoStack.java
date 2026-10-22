@@ -1,7 +1,7 @@
 package cs.csss.editor;
 
 import sc.core.SCShutDown;
-import sc.core.graphics.SCOpenGLRenderer;
+import cs.csss.engine.CSSSRenderer;
 import cs.bringover.cs.core.utils.data.CSLinkedRingBuffer;
 import cs.csss.editor.event.CSSSEvent;
 
@@ -32,7 +32,7 @@ public class UndoRedoStack {
 				
 	}
 
-	CSSSEvent undo(SCOpenGLRenderer renderer , UndoRedoStack redo) {
+	CSSSEvent undo(CSSSRenderer renderer , UndoRedoStack redo) {
 		
 		if(queue.empty()) return null;
 		
@@ -44,7 +44,7 @@ public class UndoRedoStack {
 	
 	}
 
-	CSSSEvent redo(SCOpenGLRenderer renderer , UndoRedoStack redo) {
+	CSSSEvent redo(CSSSRenderer renderer , UndoRedoStack redo) {
 		
 		if(queue.empty()) return null;
 		
@@ -82,7 +82,7 @@ public class UndoRedoStack {
 	 * Shuts down this stack by releasing references to the events within it and freeing any memory associated with any events still in it.
 	 * @param renderer
 	 */
-	public void shutDown(SCOpenGLRenderer renderer) {
+	public void shutDown(CSSSRenderer renderer) {
 
 		queue.forEach(event -> {
 			

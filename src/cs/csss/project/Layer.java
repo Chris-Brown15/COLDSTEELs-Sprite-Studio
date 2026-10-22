@@ -155,7 +155,8 @@ public abstract class Layer implements SCShutDown {
 	public void remove(int xIndex , int yIndex) {
 		
 		assert containsModificationTo(xIndex, yIndex) : "This layer does not modify (" + xIndex + ", " + yIndex + ")";
-		
+
+		if(locked) return;
 		layerDataStore.remove(xIndex, yIndex);
 		
 	}
@@ -170,7 +171,8 @@ public abstract class Layer implements SCShutDown {
 	 * @param height height of the region
 	 */
 	public void remove(int xIndex , int yIndex , int width , int height) {
-		
+
+		if(locked) return;
 		layerDataStore.remove(xIndex, yIndex, width, height);
 		
 	}

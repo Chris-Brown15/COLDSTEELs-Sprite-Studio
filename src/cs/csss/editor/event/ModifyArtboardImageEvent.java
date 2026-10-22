@@ -18,7 +18,7 @@ import cs.csss.project.ArtboardPalette;
 	private final Artboard artboard;
 	private final int xIndex , yIndex , width , height;	
 	private final Pixel color;
-	private int numberAddedColors = 0;
+	private int numberAddedColors = 0 , usedSlotsAfter = 0;
 	private final LookupPixel[][] previousRegion;
 
 	/**
@@ -50,8 +50,8 @@ import cs.csss.project.ArtboardPalette;
 			
 		} 
 
-		if(xIndex + width > artboard.width()) width = xIndex + width - artboard.width() + 1;		
-		if(yIndex + height > artboard.height()) height = yIndex + height - artboard.height() + 1;
+		if(xIndex + width > artboard.width()) width = artboard.width() - xIndex;
+		if(yIndex + height > artboard.height()) height = artboard.height() - yIndex;
 		
 		this.artboard = artboard;
 		this.xIndex = xIndex;
@@ -68,33 +68,39 @@ import cs.csss.project.ArtboardPalette;
 	@Override public void _do() {
 
 		ArtboardPalette palette = artboard.activeLayer().palette();
-		int currentPaletteX = palette.currentCol();
-			
+		int usedSlotsBefore = usedSlots(palette);
+
 		artboard.putColorInImage3(xIndex, yIndex, width, height, color);
-			
-		int newPaletteX = palette.currentCol(); 			
-						
-		if(newPaletteX != currentPaletteX) {
-				
-			//get number added colors:
-			if(newPaletteX > currentPaletteX) numberAddedColors = newPaletteX - currentPaletteX;
-			else numberAddedColors = (palette.width() - currentPaletteX) + newPaletteX;
-				
-		}
+
+		//blending can add many colors at once, possibly spanning rows, so count slots rather than columns
+		usedSlotsAfter = usedSlots(palette);
+		numberAddedColors = usedSlotsAfter - usedSlotsBefore;
 
 	}
 
 	@Override public void undo() {
 
-		if(numberAddedColors != 0) {
-			
-			ArtboardPalette palette = artboard.activeLayer().palette();
+		ArtboardPalette palette = artboard.activeLayer().palette();
+
+		/*
+		 * Only pop when this event's colors are still the newest. Refreshes outside of events (hiding a layer, editing the palette) can
+		 * append blended colors that the image still points at, and popping those instead would leave pixels pointing at cleared slots.
+		 * Colors that aren't popped just stay in the palette.
+		 */
+		if(numberAddedColors != 0 && usedSlots(palette) == usedSlotsAfter) {
+
 			for(int i = 0 ; i < numberAddedColors ; i++) palette.popRecentColor();
-			
+
 		}
 
 		artboard.replace(xIndex, yIndex, width, height, previousRegion);
 		
+	}
+
+	private static int usedSlots(ArtboardPalette palette) {
+
+		return palette.currentRow() * palette.width() + palette.currentCol();
+
 	}
 
 }

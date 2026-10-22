@@ -3,6 +3,7 @@
  */
 package cs.csss.ui.menus;
 
+import cs.csss.engine.Engine;
 import static org.lwjgl.nuklear.Nuklear.NK_RGBA;
 import static org.lwjgl.nuklear.Nuklear.NK_RGB;
 
@@ -243,7 +244,8 @@ public class ChooseColorDialogue extends Dialogue {
 	@Override public void onFinish() {
 		
 		super.onFinish();
-		ui.shutDown();
+		//deferred because this may run during the UI's own layout, which would then touch freed elements
+		Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 		nuklear.removeUserInterface(ui);
 		
 	}

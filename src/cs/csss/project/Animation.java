@@ -107,12 +107,13 @@ public class Animation {
 	}
 	
 	void replaceFrame(int index , Artboard artboard) {
-	
-		validateIndex(index);
-		frames.remove(index);
-		frames.add(newFrame(artboard));
-		
-	}			
+
+		Objects.checkIndex(index , frames.size());
+		//keep the replaced frame's position and timing
+		AnimationFrame replaced = frames.get(index);
+		frames.set(index , new AnimationFrame(artboard , replaced.frames , replaced.time , replaced.swapTypeGetter()));
+
+	}
 	
 	/**
 	 * Puts {@code artboard} in this animation at {@code index}.
@@ -164,7 +165,7 @@ public class Animation {
 	public AnimationFrame getFrame(int index) {
 		
 		if(frames.size() == 0) return null;
-		validateIndex(index);
+		validateExistingIndex(index);
 		return frames.get(index);
 		
 	}
@@ -182,8 +183,8 @@ public class Animation {
 	}
 	
 	AnimationFrame removeFrame(int index) {
-		
-		validateIndex(index);
+
+		validateExistingIndex(index);
 		currentFrame = 0;
 		return frames.remove(index);
 		
@@ -209,8 +210,8 @@ public class Animation {
 	 * @param newFrameTime � new frame time for the animation at {@code newFrameTime}
 	 */
 	public void setFrameAsNonDefault(int index , final float newFrameTime) {
-		
-		validateIndex(index);
+
+		validateExistingIndex(index);
 		frames.get(index).time = new FloatReference(newFrameTime);
 		
 	}
@@ -222,8 +223,8 @@ public class Animation {
 	 * @return Time of the animation.
 	 */
 	public float getNonDefaultFrameTime(int index) {
-		
-		validateIndex(index);
+
+		validateExistingIndex(index);
 		return frames.get(index).time.get();
 		
 	}
@@ -256,6 +257,7 @@ public class Animation {
 		
 		swapTimer.start();
 		currentFrame = 0;
+		currentUpdate = 0;
 		playing = true;
 		
 	}
@@ -265,7 +267,9 @@ public class Animation {
 	 */
 	public void update() {
 		
-		if(!playing) return;
+		if(!playing || frames.isEmpty()) return;
+		//frames may have been removed while playing
+		if(currentFrame >= frames.size()) currentFrame = 0;
 		if(isCurrentFrameFinished()) advanceFrame();
 						
 	}
@@ -584,10 +588,22 @@ public class Animation {
 		
 	}
 	
+	/**
+	 * Validates {@code index} as a position to insert a frame at, which may be one past the last frame.
+	 */
 	private void validateIndex(final int index) {
-	
+
 		Objects.checkIndex(index, frames.size() + 1);
-		
+
+	}
+
+	/**
+	 * Validates {@code index} as the index of an existing frame.
+	 */
+	private void validateExistingIndex(final int index) {
+
+		Objects.checkIndex(index, frames.size());
+
 	}
 		
 	/**

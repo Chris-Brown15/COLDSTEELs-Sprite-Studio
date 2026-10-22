@@ -29,7 +29,7 @@ import cs.csss.project.CSSSShader;
 import cs.csss.project.Layer;
 import cs.csss.utils.ByteBufferUtils;
 import sc.core.graphics.SCFramebuffer;
-import sc.core.graphics.SCOpenGLRenderer;
+import cs.csss.engine.CSSSRenderer;
 import sc.core.graphics.SCOrthographicCamera;
 import sc.core.graphics.SCRenderBuffer;
 import sc.core.graphics.nanovg.SCNanoVG;
@@ -103,7 +103,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
  */
 @RenderThreadOnly public class ProjectExporter {
 
-	private final SCOpenGLRenderer renderer;
+	private final CSSSRenderer renderer;
 	private final CSSSProject project;
 	
 	private final SCFramebuffer framebuffer;	
@@ -163,7 +163,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 	 * @throws InterruptedException 
 	 */
 	public ProjectExporter(
-		SCOpenGLRenderer renderer , 
+		CSSSRenderer renderer , 
 		Runnable swapBuffersCallback ,
 		CSSSProject project , 
 		ArrayList<ExportCallbackAndName> exporters ,

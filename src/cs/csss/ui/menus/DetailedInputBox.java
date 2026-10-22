@@ -1,5 +1,6 @@
 package cs.csss.ui.menus;
 
+import cs.csss.engine.Engine;
 import static sc.core.ui.SCUIConstants.*;
 
 import java.util.function.Consumer;
@@ -81,7 +82,8 @@ public class DetailedInputBox extends Dialogue {
 	private void shutDown(SCNuklear nuklear , SCUserInterface ui) {
 		
 		nuklear.removeUserInterface(ui);
-		ui.shutDown();
+		//deferred because this may run during the UI's own layout, which would then touch freed elements
+		Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 		super.onFinish();
 				
 	}

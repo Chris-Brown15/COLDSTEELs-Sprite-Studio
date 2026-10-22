@@ -64,7 +64,8 @@ public class ModifyControlsMenu extends Dialogue {
 		onFinish = () -> { 
 			
 			nuklear.removeUserInterface(ui);
-			ui.shutDown();
+			//deferred because this may run during the UI's own layout, which would then touch freed elements
+			Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 			super.onFinish();
 			
 		};

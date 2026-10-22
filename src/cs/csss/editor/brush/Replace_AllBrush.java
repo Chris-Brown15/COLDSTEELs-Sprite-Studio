@@ -29,7 +29,21 @@ import cs.csss.project.Artboard;
 		LookupPixel clickedPixel = artboard.getIndexPixelAtIndices(xIndex, yIndex);		
 		Pixel editorSelected = editor.selectedColorValues();
 		if(editorSelected instanceof LookupPixel) return new NOPEvent();
-		return new ModifyPaletteEvent(artboard , clickedPixel.unsignedLookupX() , clickedPixel.unsignedLookupY() , (ColorPixel)editorSelected);
+		return new ModifyPaletteEvent(editor.project() , artboard , clickedPixel.unsignedLookupX() , clickedPixel.unsignedLookupY() , (ColorPixel)editorSelected);
+
+	}
+
+	@Override public boolean canUse(Artboard artboard, Editor editor, int xIndex, int yIndex) {
+
+		if(!super.canUse(artboard, editor, xIndex, yIndex) || !editor.cursorInBoundsForBrush()) return false;
+
+		LookupPixel clickedPixel = artboard.getIndexPixelAtIndices(xIndex, yIndex);
+		//(0 , 0) and (1 , 0) are the checkered background colors, replacing them would recolor the background everywhere
+		if(clickedPixel.unsignedLookupY() == 0 && clickedPixel.unsignedLookupX() < 2) return false;
+
+		//only replace when it would change something, otherwise holding the mouse would push an event every frame
+		if(!(editor.selectedColorValues() instanceof ColorPixel selected)) return false;
+		return artboard.getColorPointedToBy(clickedPixel).compareTo(selected) != 0;
 
 	}
 

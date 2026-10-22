@@ -52,15 +52,16 @@ public class Control {
 			false
 		) ,
 		TRANSLATE_CAMERA = new Control("Move Camera" , "Move the camera when pressed" , GLFW_MOUSE_BUTTON_MIDDLE , false) ,
+		//these were previously named "Increase Brush Size" and "Decrease Brush Size" with swapped behavior, UserSettings2 migrates them
 		INCREASE_BRUSH_SIZE = new Control(
-			"Increase Brush Size" , 
-			"Increases the brush size if the current brush has a radius." , 
-			GLFW_KEY_MINUS
+			"Brush Size Up" ,
+			"Increases the brush size if the current brush has a radius." ,
+			GLFW_KEY_EQUAL
 		) ,
 		DECREASE_BRUSH_SIZE = new Control(
-			"Decrease Brush Size" , 
-			"Decreases the brush size if the current brush has a radius." , 
-			GLFW_KEY_EQUAL
+			"Brush Size Down" ,
+			"Decreases the brush size if the current brush has a radius." ,
+			GLFW_KEY_MINUS
 		) ,
 		TWO_D_CURSOR_DRAG = new Control("Drag Cursor" , "Drag the cursor one direction only." , GLFW_KEY_TAB) , 
 		SELECTION_AREA_UP = new Control("Move Selection Area Up" , "Moves the selection area box up." , GLFW_KEY_UP) ,

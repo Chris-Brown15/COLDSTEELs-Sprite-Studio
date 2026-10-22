@@ -298,15 +298,23 @@ public class CSSSProject implements SCShutDown {
 		synchronized(allArtboards) {
 			
 			allArtboards.forEach(artboard -> {
-				
-				//deleting the layer for the source will delete it for all shallow copies so only delete sources. 
+
+				//deleting the layer for the source will delete it for all shallow copies so only delete sources.
 				if(copier.isCopy(artboard)) return;
-				
+
 				VisualLayer removeThis = artboard.getVisualLayer(layer);
-				if(!removeThis.hiding()) removeThis.hide(artboard);
-				
+				//visual layers are only drawn while a visual layer is active
+				if(!removeThis.hiding() && artboard.isActiveLayerVisual()) removeThis.hide(artboard);
+
 				artboard.removeLayer(removeThis);
-				
+
+			});
+
+			//shallow copies share layers but track their own active layer, so check every artboard
+			allArtboards.forEach(artboard -> {
+
+				if(!hasLayer(artboard , artboard.activeLayer())) artboard.switchToVisualLayers();
+
 			});
 			
 			//makes the remove take place at a safe point
@@ -330,10 +338,20 @@ public class CSSSProject implements SCShutDown {
 				if(copier.isCopy(artboard)) return;
 				
 				NonVisualLayer removed = artboard.getNonVisualLayer(layer);
-				if(!removed.hiding) removed.hide(artboard);
-				
 				artboard.removeLayer(removed);
-				
+
+			});
+
+			//a nonvisual layer is only drawn while it is active, so redraw the visual layers for artboards that were showing it
+			allArtboards.forEach(artboard -> {
+
+				if(hasLayer(artboard , artboard.activeLayer())) return;
+
+				artboard.switchToVisualLayers();
+				if(copier.isCopy(artboard)) return;
+				artboard.setToCheckeredBackground();
+				artboard.showAllNonHiddenVisualLayers();
+
 			});
 			
 			Engine.THE_TEMPORAL.onTrue(() -> true, () -> nonVisualLayerPrototypes.remove(layer));
@@ -342,6 +360,13 @@ public class CSSSProject implements SCShutDown {
 		
 	}
 	
+	private static boolean hasLayer(Artboard artboard , Layer layer) {
+
+		for(Iterator<Layer> layers = artboard.layers() ; layers.hasNext() ; ) if(layers.next() == layer) return true;
+		return false;
+
+	}
+
 	/* Animation Methods */
 	
 	/**
@@ -461,30 +486,29 @@ public class CSSSProject implements SCShutDown {
 		
 		boolean wasShallow = copier.isCopy(removedArtboardsFrame.board);
 		if(wasShallow) {
-			
+
 			deleteArtboard(removedArtboardsFrame.board);
 			return Optional.empty();
-			
-		} else FindFirstShallowCopy: {
-			
-			//if the removed frame is a source of other shallow copies, we look through each animation until we find a shallow copy that 
-			//was made from the removed one. In that case, we replace the shallow copy with the original.
-			if(copier.isSource(removedArtboardsFrame.board)) for(Animation x : animations) for(int i = 0 ; i < x.frames.size() ; i++) {
-				
-				AnimationFrame iterFrame = x.frames.get(i);
-				
-				if(copier.isCopy(iterFrame.board) && copier.getSourceOf(iterFrame.board) == removedArtboardsFrame.board) { 
-					
-					x.replaceFrame(i , removedArtboardsFrame.board);
-					deleteArtboard(iterFrame.board);
-					break FindFirstShallowCopy;
-					
-				}
-				
-			}
-		
+
 		}
-			
+
+		//if the removed frame is a source of other shallow copies, we look through each animation until we find a shallow copy that
+		//was made from the removed one. In that case, we replace the shallow copy with the original.
+		if(copier.isSource(removedArtboardsFrame.board)) for(Animation x : animations) for(int i = 0 ; i < x.frames.size() ; i++) {
+
+			AnimationFrame iterFrame = x.frames.get(i);
+
+			if(copier.isCopy(iterFrame.board) && copier.getSourceOf(iterFrame.board) == removedArtboardsFrame.board) {
+
+				x.replaceFrame(i , removedArtboardsFrame.board);
+				deleteArtboard(iterFrame.board);
+				//the source now lives in another animation, so it is not loose
+				return Optional.empty();
+
+			}
+
+		}
+
 		return Optional.of(removedArtboardsFrame.board);
 		
 	}
@@ -631,26 +655,34 @@ public class CSSSProject implements SCShutDown {
 		
 	 	engine.renderer().post(() -> {
 
-	 		SCIntReferencer rowHeightAccum = new SCIntReferencer(arrangeLooseArtboardsNew() + 25);	 		
-	 		animations.sort((animation1 , animation2) -> animation1.getTotalWidth() - animation2.getTotalWidth()); 
+	 		final int rowGap = 25;
+
+	 		//loose artboards are centered on y = 0, so the tallest one extends half its height above it
+	 		int looseHeight = arrangeLooseArtboardsNew();
+
+	 		//the bottom y of the next animation row. SCIntReferencer(int) in the STEEL Core jar ignores its argument, so it is set separately
+	 		SCIntReferencer rowBottom = new SCIntReferencer();
+	 		rowBottom.set((looseHeight + 1) / 2 + rowGap);
+
+	 		animations.sort((animation1 , animation2) -> animation1.getTotalWidth() - animation2.getTotalWidth());
 	 		animations.stream().filter(animation -> !animation.isEmpty()).forEach(x -> {
 
 		 		Iterator<Artboard> iter = x.frames.stream().map(frame -> frame.board).iterator();
 		 		Artboard previous = iter.next() , current;
-		 		
-		 		rowHeightAccum.mutate(old -> old + x.frameHeight() / 2);
-		 		
-		 		previous.moveTo(0, rowHeightAccum.get());
-		 			 		
+
+		 		int rowMidY = rowBottom.get() + x.frameHeight() / 2;
+
+		 		previous.moveTo(0, rowMidY);
+
 		 		for( ; iter.hasNext() ; previous = current) {
-		 			
+
 		 			current = iter.next();
-		 			current.moveTo((int)previous.rightX() + (current.width() / 2), rowHeightAccum.get());
-		 				 			
+		 			current.moveTo((int)previous.rightX() + (current.width() / 2), rowMidY);
+
 		 		}
-		 		
-		 		rowHeightAccum.mutate(val -> val + x.frameHeight());
-		 				 	
+
+		 		rowBottom.mutate(bottom -> bottom + x.frameHeight() + rowGap);
+
 	 		});
 	 			 		
 	 	});
@@ -1268,9 +1300,29 @@ public class CSSSProject implements SCShutDown {
 	 * @return The single visual palette for this project.
 	 */
 	public ArtboardPalette visualPalette() {
-		
+
 		return visualPalette;
-		
+
+	}
+
+	/**
+	 * Recomposites every artboard that may display colors blended from {@code palette}, which go stale when a color in it is edited.
+	 * Blends only come from the visual palette of projects with an alpha channel, so edits to other palettes need no refresh; their
+	 * pixels point at the edited slot directly.
+	 *
+	 * @param palette a palette that was just edited
+	 */
+	@RenderThreadOnly public void refreshArtboardsAfterPaletteEdit(ArtboardPalette palette) {
+
+		if(palette != visualPalette || channelsPerPixel % 2 != 0) return;
+
+		//shallow copies share their source's image, so refreshing the sources covers them
+		forEachNonShallowCopiedArtboard(artboard -> {
+
+			if(artboard.isActiveLayerVisual()) artboard.refreshImage();
+
+		});
+
 	}
 	
 	/**
@@ -1327,7 +1379,7 @@ public class CSSSProject implements SCShutDown {
 	 */
 	@RenderThreadOnly public Artboard createArtboard(String name , int width , int height , boolean setCheckeredBackground) {
 
-		Artboard artboard = createArtboardDontArrange(name , width , height , setCheckeredBackground);		
+		Artboard artboard = createArtboardDontArrange(uniqueArtboardName(name) , width , height , setCheckeredBackground);
 		arrangeArtboards();
 		return artboard;
 		
@@ -1375,9 +1427,57 @@ public class CSSSProject implements SCShutDown {
 	 * @return The new Artboard.
 	 */
 	@RenderThreadOnly public Artboard createArtboard(int width , int height) {
-		
-		return createArtboard(String.valueOf(getNumberNonCopiedArtboards()) , width , height);
-		
+
+		return createArtboard(nextDefaultArtboardName() , width , height);
+
+	}
+
+	/**
+	 * Returns whether any artboard of this project, other than shallow copies, which share their source's name, is named {@code name}.
+	 *
+	 * @param name a possible artboard name
+	 * @return Whether {@code name} is in use.
+	 */
+	private boolean isArtboardNameTaken(String name) {
+
+		synchronized(allArtboards) {
+
+			for(Artboard x : allArtboards) if(!copier.isCopy(x) && x.name.equals(name)) return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * Returns {@code desired} if no artboard uses it, otherwise {@code desired} followed by the first free number in parentheses.
+	 * Artboard names must be unique because saved projects refer to artboards by name.
+	 *
+	 * @param desired the preferred name
+	 * @return A name no artboard uses.
+	 */
+	private String uniqueArtboardName(String desired) {
+
+		if(!isArtboardNameTaken(desired)) return desired;
+
+		int suffix = 2;
+		while(isArtboardNameTaken(desired + " (" + suffix + ")")) suffix++;
+		return desired + " (" + suffix + ")";
+
+	}
+
+	/**
+	 * Returns the lowest unused number at or above the number of artboards, as a name.
+	 *
+	 * @return Default name for a new artboard.
+	 */
+	private String nextDefaultArtboardName() {
+
+		int number = getNumberNonCopiedArtboards();
+		while(isArtboardNameTaken(String.valueOf(number))) number++;
+		return String.valueOf(number);
+
 	}
 	
 	/**
@@ -1389,7 +1489,7 @@ public class CSSSProject implements SCShutDown {
 	 */
 	@RenderThreadOnly public Artboard deepCopy(Artboard source , String newArtboardName) {
 		
-		Artboard result = Artboard.deepCopy(newArtboardName, source, this);
+		Artboard result = Artboard.deepCopy(uniqueArtboardName(newArtboardName), source, this);
 		addLooseArtboard(result); 
 		return result;
 		
@@ -1403,7 +1503,7 @@ public class CSSSProject implements SCShutDown {
 	 */
 	@RenderThreadOnly public Artboard deepCopy(Artboard source) {
 		
-		return deepCopy(source , String.valueOf(getNumberNonCopiedArtboards()));
+		return deepCopy(source , nextDefaultArtboardName());
 		
 	}
 	
@@ -2020,7 +2120,14 @@ public class CSSSProject implements SCShutDown {
  			else frame.time(new FloatReference(y.frameTime()));
  			
  			if(y.frameUpdates() == animation.getUpdates.getAsInt()) frame.updates(animation.defaultUpdateAmount());
- 			else frame.updates(new SCIntReferencer(y.frameUpdates()));
+ 			else {
+
+ 				//SCIntReferencer(int) in the STEEL Core jar ignores its argument, so the value must be set separately
+ 				SCIntReferencer updates = new SCIntReferencer();
+ 				updates.set(y.frameUpdates());
+ 				frame.updates(updates);
+
+ 			}
  			
  		}
  		

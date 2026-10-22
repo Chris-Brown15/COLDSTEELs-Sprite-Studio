@@ -70,7 +70,7 @@ import sc.core.ui.SCNuklear;
 /**
  * Class for the right hand side panel. This class contains a drop down tree of project components.
  */
-@SuppressWarnings("unused") public class RHSPanel {
+public class RHSPanel {
 	
 	/**
 	 * Denotes the pixel offset from the left side of the UI for elements right below the project in tier.
@@ -110,6 +110,7 @@ import sc.core.ui.SCNuklear;
 		;
 	
 	private CSSSProject project;
+	private Editor editor;
 	private final SCUserInterface ui;
 
 	private boolean changedColor = false;
@@ -126,6 +127,7 @@ import sc.core.ui.SCNuklear;
 		ui = new SCUserInterface(nuklear , "Project" , 0.80f , -1f , 0.199f , 0.90f);
 		ui.positioner.topY(77);		
 		ui.flags = UI_BORDERED|UI_TITLED|UI_ICONIFYABLE;
+		this.editor = editor;
 		
 		ui.attachedLayout((context) -> {
 			
@@ -143,6 +145,8 @@ import sc.core.ui.SCNuklear;
 
 				nk_layout_row_dynamic(context , 90 , 1);
 				nk_text_wrap(context , "Create one with the \"Project\" button on the File Panel.");
+				//every early return must pop the frame pushed above or the stack leaks a frame each UI update
+				stack.pop();
 				return;
 				
 			}
@@ -162,7 +166,12 @@ import sc.core.ui.SCNuklear;
 				toByte(stack , expandProject)
 			)) expandProject = !expandProject;
 			
-			if(!expandProject) return;
+			if(!expandProject) {
+
+				stack.pop();
+				return;
+
+			}
 			
 			/*
 			 * Animation Section
@@ -186,7 +195,7 @@ import sc.core.ui.SCNuklear;
 				if(project.numberAnimations() == 0) {
 
 					noItemPresentText(context , stack, "No Animations present.");
-					addItemInProjectMenuText(context);
+					addItemInProjectMenuText(context , "New Animation" , editor::startNewAnimation);
 					
 				}
 				
@@ -288,7 +297,7 @@ import sc.core.ui.SCNuklear;
 				if(project.numberNonVisualLayers() == 0) {
 					
 					noItemPresentText(context , stack, "No Nonvisual Layers present.");
-					addItemInProjectMenuText(context);
+					addItemInProjectMenuText(context , "Add Nonvisual Layer" , editor::startNewNonVisualLayer);
 					
 				}
 				
@@ -341,7 +350,7 @@ import sc.core.ui.SCNuklear;
 				if(project.getNumberNonCopiedArtboards() == 0) {
 					
 					noItemPresentText(context , stack, "No Artboards present.");
-					addItemInProjectMenuText(context);
+					addItemInProjectMenuText(context , "New Artboard" , editor::startNewArtboard);
 					
 				}
 				
@@ -594,7 +603,7 @@ import sc.core.ui.SCNuklear;
 							artboard.linearLines().forEachRemaining(line -> {
 
 								String format = String.format(
-									"P1: (%d , %d), P2: (%d , %d)", 
+									"(%d , %d), (%d , %d)", 
 									line.endpoint1X() , line.endpoint1Y() , 
 									line.endpoint2X() , line.endpoint2Y()
 								);
@@ -654,7 +663,7 @@ import sc.core.ui.SCNuklear;
 							artboard.bezierLines().forEachRemaining(line -> {
 
 								String format = String.format(
-									"P1: (%d , %d), P2: (%d , %d)", 
+									"(%d , %d), (%d , %d)", 
 									line.endpoint1X() , line.endpoint1Y() , 
 									line.endpoint2X() , line.endpoint2Y()
 								);
@@ -719,7 +728,7 @@ import sc.core.ui.SCNuklear;
 										
 										nk_layout_row_begin(context , NK_STATIC , 20 , 2);
 										pad(context , TIER_SEVEN_PADDING);
-										String control = String.format("%d) X: %d, Y: %d", i , (int)next.x() , (int)next.y());
+										String control = String.format("%d) %d, %d", i , (int)next.x() , (int)next.y());
 										nk_layout_row_push(context , elementSpaceFromPadding(TIER_SEVEN_PADDING));
 										nk_text(context , control , TEXT_LEFT|TEXT_MIDDLE);
 												
@@ -1069,12 +1078,12 @@ import sc.core.ui.SCNuklear;
 		
 	}
 	
-	private void addItemInProjectMenuText(NkContext context) {
+	private void addItemInProjectMenuText(NkContext context , String textForAddButton , Runnable callback) {
 
-		nk_layout_row_begin(context , NK_STATIC , 20 , 2);
+		nk_layout_row_begin(context , NK_STATIC , 30 , 2);
 		pad(context , TIER_TWO_PADDING);
 		nk_layout_row_push(context  ,ui.positioner.width() - TIER_TWO_PADDING - 40);
-		nk_text(context , "Add one in the 'Project' drop down." , TEXT_LEFT|TEXT_CENTERED);
+		if(nk_button_text(context , textForAddButton)) callback.run();
 		nk_layout_row_end(context);
 		
 	}

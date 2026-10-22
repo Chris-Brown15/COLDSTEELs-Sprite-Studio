@@ -128,6 +128,12 @@ public class AnimationFrame {
 		
 	}
 	
+	Supplier<AnimationSwapType> swapTypeGetter() {
+
+		return swapTypeGetter;
+
+	}
+
 	void swapType(Supplier<AnimationSwapType> swapTypeGetter) {
 		
 		this.swapTypeGetter = swapTypeGetter;

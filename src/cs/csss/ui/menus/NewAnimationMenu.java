@@ -1,5 +1,6 @@
 package cs.csss.ui.menus;
 
+import cs.csss.engine.Engine;
 import static sc.core.ui.SCUIConstants.*;
 
 import static org.lwjgl.nuklear.Nuklear.nk_layout_row_dynamic;
@@ -42,7 +43,8 @@ public class NewAnimationMenu extends Dialogue {
 		finish = () -> { 
 			
 			nuklear.removeUserInterface(ui);
-			ui.shutDown();
+			//deferred because this may run during the UI's own layout, which would then touch freed elements
+			Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 			isFinished = true;
 			super.onFinish();
 			
@@ -86,7 +88,8 @@ public class NewAnimationMenu extends Dialogue {
 	private void attemptFinish() {
 		
 		String input = textInput.toString();
-		if(!nameInUse) {
+		//an animation needs a visible name to be selectable in the UI
+		if(!nameInUse && !input.isBlank()) {
 			
 			animationName = input;
 			finish.run();

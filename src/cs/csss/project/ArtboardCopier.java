@@ -234,7 +234,9 @@ class ArtboardCopier {
 		 */
 		void remove(Artboard artboard) {
 			
-			assert copies.remove(artboard) : "Artboard not found in this list of copies.";
+			//the remove must happen outside the assert, otherwise it only runs when assertions are enabled
+			boolean removed = copies.remove(artboard);
+			assert removed : "Artboard not found in this list of copies.";
 			
 		}
 		

@@ -20,8 +20,10 @@ public class SetActiveColorEvent extends CSSSEvent {
 	public SetActiveColorEvent(final Editor editor , Pixel pixel) {
 
 		super(true , false);
-		previous = editor.currentColor();
-		newCurrent = pixel;
+		//copied because the editor reuses and mutates its current color pixel
+		Pixel current = editor.currentColor();
+		previous = current != null ? current.clone() : null;
+		newCurrent = pixel.clone();
 		this.editor = editor;
 
 	}

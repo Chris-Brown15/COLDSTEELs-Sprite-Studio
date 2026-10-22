@@ -1,5 +1,6 @@
 package cs.csss.ui.menus;
 
+import cs.csss.engine.Engine;
 import static sc.core.ui.SCUIConstants.*;
 
 import sc.core.ui.SCElements.SCUI.SCDynamicRow;
@@ -69,7 +70,8 @@ public class ConfirmationBox extends Dialogue {
 	private void shutDown() {
 
 		nuklear.removeUserInterface(ui);
-		ui.shutDown();
+		//deferred because this may run during the UI's own layout, which would then touch freed elements
+		Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
 		super.onFinish();
 		
 	}

@@ -33,7 +33,7 @@ import cs.csss.project.utils.RegionPosition;
 
 	@Override public boolean canUse(Artboard artboard, Editor editor, int xIndex, int yIndex) {
 
-		if(!super.canUse(artboard, editor, xIndex, yIndex) || !editor.cursorInBoundsForBrush()) return false;
+		if(!super.canUse(artboard, editor, xIndex, yIndex) || !editor.cursorInBoundsForBrush() || artboard.activeLayer().locked()) return false;
 		
 		/*
 		 * The pencil can be used if any pixel modification of the given layer does not match the editor selected color.

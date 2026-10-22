@@ -347,7 +347,7 @@ public class Artboard implements SCShutDown {
 		if(camera != null) {
 		
 			//render shapes			
-			if(isActiveLayerVisual) visualLayers.stream().filter(VisualLayer::hiding).forEach(layer -> layer.shapes.renderShapes(camera));
+			if(isActiveLayerVisual) visualLayers.stream().filter(VisualLayer::showing).forEach(layer -> layer.shapes.renderShapes(camera));
 			else if(activeLayer.showing()) activeLayer.shapes.renderShapes(camera);
 		
 		}
@@ -496,126 +496,198 @@ public class Artboard implements SCShutDown {
 		
 	}
 	
-	private ColorPixel blend4Channel(ColorPixel source , ColorPixel dest) {
-		
-		float sourceA = source.ua() / 255f , 
-				destA = dest.ua() / 255f , 
-			  resultA = (sourceA + destA) * (1.0f - sourceA);
-		
-		//shortcut if the resulting pixel would be basically transparent.
-		if(!(resultA > 0.001f)) return new ChannelBuffer((byte)0 , (byte)0 , (byte)0 , (byte)0);
-		
-		float sourceR = source.ur() / 255f , 
-			  sourceG = source.ug() / 255f , 
-			  sourceB = source.ub() / 255f ; 
-			  
-		float sourcePMR = sourceR * sourceA , 
-			  sourcePMG = sourceG * sourceA , 
-			  sourcePMB = sourceB * sourceA ;
-		
-		float destR = dest.ur() / 255f , 
-			  destG = dest.ug() / 255f , 
-			  destB = dest.ub() / 255f ; 
-			  
-		float destPMR = destR * destA , 
-			  destPMG = destG * destA , 
-			  destPMB = destB * destA ;
-		
-		float resultPMR = (sourcePMR + destPMR) * (1.0f - sourceA) ,
-			  resultPMG = (sourcePMG + destPMG) * (1.0f - sourceA) ,
-			  resultPMB = (sourcePMB + destPMB) * (1.0f - sourceA) ;
-		
-		short resultR = (short)Math.round((resultPMR / resultA) * 255f) , 
-			  resultG = (short)Math.round((resultPMG / resultA) * 255f) , 
-			  resultB = (short)Math.round((resultPMB / resultA) * 255f) ;
-	
-		resultR = (short)Math.min(255, Math.max(0, resultR));
-		resultG = (short)Math.min(255, Math.max(0, resultG));
-		resultB = (short)Math.min(255, Math.max(0, resultB));
-		short finalAlpha = (short)Math.min(255, Math.max(0, Math.round(resultA * 255)));
-		
-		return new ChannelBuffer().set(resultR , resultG , resultB , finalAlpha);
-	
-	}
+	/**
+	 * Composites {@code source} over {@code dest} using non-premultiplied "over" blending. Both colors must have an alpha channel, so
+	 * {@code channels} must be 2 (gray and alpha) or 4 (RGBA).
+	 *
+	 * @param channels channels per pixel of both colors
+	 * @param source the upper color
+	 * @param dest the lower color
+	 * @return New color containing the result of the blend.
+	 */
+	private static ColorPixel blendOver(int channels , ColorPixel source , ColorPixel dest) {
 
-	private ColorPixel blend2Channel(ColorPixel source , ColorPixel dest) {
-		
-		float sourceA = source.ug() / 255f , 
-				destA = dest.ug() / 255f , 
-			  resultA = (sourceA + destA) * (1.0f - sourceA);
-		
-		//shortcut if the resulting pixel would be basically transparent.
-		if(!(resultA > 0.001f)) return new ChannelBuffer((byte)0 , (byte)0 , (byte)0 , (byte)0);
-		
-		float sourceGray = source.ur() / 255f; 
-			   
-		float sourcePMGray = sourceGray * sourceA;
-		
-		float destGray = dest.ur() / 255f; 
-			  
-		float destPMGray = destGray * destA;
-		
-		float resultPMGray = (sourcePMGray + destPMGray) * (1.0f - sourceA);
-		
-		short resultGray = (short)Math.round((resultPMGray / resultA) * 255f);
-	
-		resultGray = (short)Math.min(255, Math.max(0, resultGray));
-		short finalAlpha = (short)Math.min(255, Math.max(0, Math.round(resultA * 255)));
-		
-		return new ChannelBuffer().set(resultGray , finalAlpha , (short) 0 , (short)0);
-	
-	}
-	
-	private void putColorInImage3Internal(int x , int y , ColorPixel color) {
+		int alphaChannel = channels - 1;
+		float sourceA = source.ui(alphaChannel) / 255f ,
+			  destA = dest.ui(alphaChannel) / 255f ,
+			  //how much of dest shows through source
+			  destWeight = destA * (1.0f - sourceA) ,
+			  resultA = sourceA + destWeight;
 
-		ArtboardPalette palette = activeLayersPalette();
-		int channels = palette.channelsPerPixel;
-		
-		//we first build a list of pixels that need to be included in the blend, starting from highest rank to lowest rank
-		ListIterator<VisualLayer> iter = visualLayers.listIterator(visualLayers.size());
-		List<ColorPixel> blendThese = new ArrayList<>(visualLayers.size());
-		//builds a list of pixels to blend
-		while(iter.hasPrevious()) {
-			
-			VisualLayer layer = iter.previous();
-			if(!layer.isModifying(x, y)) continue;
-			
-			LayerPixel mod = layer.get(x, y);
-			ColorPixel modsColor = palette.get(mod);
-			short modsAlpha = getAlphaForChannels(channels, modsColor);
-			
-			if(modsAlpha < 255) blendThese.add(modsColor);				
-			//no need to blend, so return
-			else return;			
-			
+		ChannelBuffer result = new ChannelBuffer();
+
+		//both colors were fully transparent
+		if(!(resultA > 0f)) return result;
+
+		for(int i = 0 ; i < alphaChannel ; i++) {
+
+			float blended = (source.ui(i) * sourceA + dest.ui(i) * destWeight) / resultA;
+			result.i((byte)i , (byte)Math.min(255 , Math.max(0 , Math.round(blended))));
+
 		}
-		
-		Iterator<ColorPixel> blendListIter = blendThese.iterator();
-		ColorPixel result;
-		
-		if(blendListIter.hasNext()) result = blendListIter.next();
-		else return;
-		
-		if(activeLayerChannelsPerPixel() == 2) while(blendListIter.hasNext()) {
-			
-			ColorPixel source = blendListIter.next();
-			result = blend2Channel(result , source);
-			
-		} else while(blendListIter.hasNext()) {
-			
-			ColorPixel source = blendListIter.next();
-			result = blend4Channel(result , source);
-			
-		}	
-		
-		LookupPixel blendedLookup = putInPalette(result);
-		indexTexture.putSubImage(x, y, 1, 1, blendedLookup);
-		
+
+		result.i((byte)alphaChannel , (byte)Math.min(255 , Math.max(0 , Math.round(resultA * 255f))));
+		return result;
+
 	}
 
 	/**
-	 * Puts a given color at a region within this artboard, blending colors if needed.
-	 * 
+	 * Computes the lookup for the color that should be displayed at {@code (xIndex , yIndex)}.
+	 * <p>
+	 * 	If the active layer is nonvisual, this is the active layer's pixel, or the background if it has none or is hidden. Otherwise, the
+	 * 	non-hidden visual layers are composited from the highest rank downward until the result is opaque. Fully transparent pixels are
+	 * 	skipped. If only one pixel contributes, its lookup is returned unchanged; if several do, their blend is put in (or found in) the
+	 * 	visual palette. Palettes without an alpha channel do not blend, so the highest ranking pixel wins. The checkered background is never
+	 * 	blended in; it is only used when no layer contributes.
+	 * </p>
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @return Lookup into the active layer's palette for the composited color at {@code (xIndex , yIndex)}.
+	 */
+	@RenderThreadOnly public LookupPixel compositeLookupAt(int xIndex , int yIndex) {
+
+		return compositeLookupAt(xIndex , yIndex , null);
+
+	}
+
+	/**
+	 * Computes the lookup for the color that would be displayed at {@code (xIndex , yIndex)} if {@code excluded} were hidden. This is used
+	 * to show what is beneath a layer's pixels without hiding the whole layer, such as when lifting a selection. See
+	 * {@link #compositeLookupAt(int, int)}.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @param excluded {@link cs.csss.annotation.Nullable @Nullable} layer to leave out of the composite
+	 * @return Lookup into the active layer's palette for the composited color at {@code (xIndex , yIndex)}.
+	 */
+	@RenderThreadOnly public LookupPixel compositeLookupAt(int xIndex , int yIndex , Layer excluded) {
+
+		if(!isActiveLayerVisual) {
+
+			LayerPixel mod;
+			if(activeLayer != excluded && !activeLayer.hiding() && (mod = activeLayer.get(xIndex , yIndex)) != null) return mod;
+			return backgroundColorIndexForPixelIndex(xIndex , yIndex);
+
+		}
+
+		ArtboardPalette palette = activeLayersPalette();
+		int channels = palette.channelsPerPixel();
+		boolean hasAlpha = channels % 2 == 0;
+
+		LayerPixel topContributor = null;
+		ColorPixel composite = null;
+		boolean blended = false;
+
+		//index 0 is the highest rank, so walk the list forward
+		for(VisualLayer layer : visualLayers) {
+
+			if(layer.hiding || layer == excluded) continue;
+
+			LayerPixel mod = layer.get(xIndex , yIndex);
+			if(mod == null) continue;
+			if(!hasAlpha) return mod;
+
+			ColorPixel color = palette.get(mod);
+			short alpha = getAlphaForChannels(channels , color);
+			//transparent pixels are stored in the layer but contribute nothing
+			if(alpha == 0) continue;
+
+			if(composite == null) {
+
+				//fast path, an opaque top pixel needs no blending or palette search
+				if(alpha == 255) return mod;
+				topContributor = mod;
+				composite = color;
+
+			} else {
+
+				composite = blendOver(channels , composite , color);
+				blended = true;
+
+			}
+
+			//nothing below an opaque composite can show through
+			if(getAlphaForChannels(channels , composite) == 255) break;
+
+		}
+
+		if(composite == null) return backgroundColorIndexForPixelIndex(xIndex , yIndex);
+		if(!blended) return topContributor;
+		return palette.putOrGetColors(composite);
+
+	}
+
+	/**
+	 * Recomputes the displayed color of every pixel in the given region via {@link #compositeLookupAt(int, int)} and writes the results to
+	 * the index texture. The region is clamped to this artboard. Layer data is not modified.
+	 *
+	 * @param leftX left x coordinate of the region
+	 * @param bottomY bottom y coordinate of the region
+	 * @param width width of the region
+	 * @param height height of the region
+	 */
+	@RenderThreadOnly public void refreshImage(int leftX , int bottomY , int width , int height) {
+
+		int rightX = Math.min(leftX + width , width());
+		int topY = Math.min(bottomY + height , height());
+		leftX = Math.max(leftX , 0);
+		bottomY = Math.max(bottomY , 0);
+		width = rightX - leftX;
+		height = topY - bottomY;
+
+		if(width <= 0 || height <= 0) return;
+
+		//uploaded one row at a time, matching IndexTexture.putSubImage(LookupPixel[][])
+		LookupPixel[][] row = new LookupPixel[1][width];
+		for(int y = bottomY ; y < topY ; y++) {
+
+			for(int col = 0 ; col < width ; col++) row[0][col] = compositeLookupAt(leftX + col , y);
+			indexTexture.putSubImage(leftX , y , width , 1 , row);
+
+		}
+
+	}
+
+	/**
+	 * Recomputes the displayed color of every pixel of this artboard. See {@link #refreshImage(int, int, int, int)}.
+	 */
+	@RenderThreadOnly public void refreshImage() {
+
+		refreshImage(0 , 0 , width() , height());
+
+	}
+
+	/**
+	 * Recomputes the displayed color of every pixel within the bounding box of {@code layer}'s modifications. Use this after a change
+	 * that affects how a layer is composited, such as hiding, showing, or reranking it. See {@link #refreshImage(int, int, int, int)}.
+	 *
+	 * @param layer a layer of this artboard
+	 * @throws NullPointerException if {@code layer} is <code>null</code>.
+	 */
+	@RenderThreadOnly public void refreshLayer(Layer layer) {
+
+		Objects.requireNonNull(layer);
+
+		//leftX, bottomY, rightX, topY. Refreshing the bounding box uploads rows at a time instead of one texel per modification.
+		int[] bounds = {Integer.MAX_VALUE , Integer.MAX_VALUE , -1 , -1};
+		layer.forEachModification(pixel -> {
+
+			bounds[0] = Math.min(bounds[0] , pixel.textureX);
+			bounds[1] = Math.min(bounds[1] , pixel.textureY);
+			bounds[2] = Math.max(bounds[2] , pixel.textureX);
+			bounds[3] = Math.max(bounds[3] , pixel.textureY);
+
+		});
+
+		if(bounds[2] < 0) return;
+		refreshImage(bounds[0] , bounds[1] , bounds[2] - bounds[0] + 1 , bounds[3] - bounds[1] + 1);
+
+	}
+
+	/**
+	 * Puts a given color at a region within this artboard, blending colors with lower ranked layers if needed.
+	 *
 	 * @param leftX the left x coordinate of the pixel region to modify
 	 * @param bottomY the bottom y coordinate of the pixel region to modify
 	 * @param width the width of the region to modify
@@ -625,29 +697,11 @@ public class Artboard implements SCShutDown {
 	 */
 	@RenderThreadOnly public void putColorInImage3(int leftX , int bottomY , int width , int height , Pixel value) {
 
-		Layer active = activeLayer();
-		if(active.hiding() || active.locked()) return;
-		
-		//if we are not in a visual layer or the active visual layer does not have an alpha component. 
-		if(!isActiveLayerVisual() || activeLayerChannelsPerPixel() % 2 != 0) putColorInImage2(leftX , bottomY , width , height , value);
-		else if(value instanceof LookupPixel asLookup) putColorInImage(leftX , bottomY , width , height , asLookup);
-		else if(value instanceof ColorPixel asColor) {
+		Objects.requireNonNull(value);
 
-			VisualLayer activeVisual = (VisualLayer)activeLayer();
-			LookupPixel paletteLookup = putInPalette(asColor);		
-			LayerPixel layerPixel = new LayerPixel(leftX , bottomY , paletteLookup.lookupX() , paletteLookup.lookupY());
-			activeVisual.put(layerPixel);
-			
-			int activeLayerIndex = visualLayers.indexOf(activeVisual);
-			
-			//canBulkWrite will be true if there is no layer above the current one modifying any of the pixels of the region.
-			boolean canBulkWrite = !bulkIsUpperRankLayerModifying(activeLayerIndex , leftX , bottomY , width , height);
-			
-			if(canBulkWrite) indexTexture.putSubImage(leftX , bottomY , width , height , paletteLookup);
-			else Artboards.region(leftX, bottomY, width, height).forEachRemaining(i -> putColorInImage3Internal(i.col(), i.row(), asColor));
-			
-		}
-		
+		if(value instanceof LookupPixel asLookup) putColorInImage(leftX , bottomY , width , height , asLookup);
+		else if(value instanceof ColorPixel asColor) putColorInImage(leftX , bottomY , width , height , asColor);
+
 	}
 		
 	/**
@@ -775,30 +829,9 @@ public class Artboard implements SCShutDown {
 		if(activeLayer().hiding() || activeLayer().locked()) return;
 		
 		bulkPutInActiveLayer(values , xIndex , yIndex , width , height);
+		//the compositor decides what shows, including blending with layers below and staying under layers above
+		refreshImage(xIndex , yIndex , width , height);
 
-		if(isActiveLayerVisual) {
-			
-			int activeLayerIndex = visualLayers.indexOf(activeLayer());
-			
-			//canBulkWrite will be true if there is no layer above the current one modifying any of the pixels of the region.
-			boolean canBulkWrite = !bulkIsUpperRankLayerModifying(activeLayerIndex , xIndex , yIndex , width , height);
-			
-			if(canBulkWrite) indexTexture.putSubImage(xIndex , yIndex , width , height , values);
-			else for(int row = 0 ; row < height ; row++) for(int col = 0 ; col < width ; col++) {
-				
-				boolean isUpperLayerModifying = isUpperRankLayerModifying(activeLayerIndex , xIndex + col , yIndex + row);
-				if(!isUpperLayerModifying) { 
-					
-					//determine if upper layers 
-					
-					indexTexture.putSubImage(xIndex + col , yIndex + row , 1 , 1 , values);
-					
-				}
-				
-			}
-			
-		} else indexTexture.putSubImage(xIndex , yIndex , width , height , values);
-				
 	}
 	
 	/**
@@ -818,27 +851,7 @@ public class Artboard implements SCShutDown {
 		if(activeLayer().hiding() || activeLayer().locked()) return;
 		
 		storeLookupPixelsInLayer(values , leftX , bottomY , width , height);
-		
-		if(isActiveLayerVisual) {
-		
-			LookupPixel[][] copy = new LookupPixel[height][width];
-			
-			RegionIterator region = Artboards.region(leftX, bottomY, width, height);
-			RegionIterator valuesIter = Artboards.region(0 , 0 , width, height);
-			while(region.hasNext()) {
-				
-				RegionPosition next = region.next();
-				RegionPosition nextValues = valuesIter.next();
-				LookupPixel highest = getHighestRankingLookupForLayerModification(next.col(), next.row());
-				LookupPixel current = values[nextValues.row()][nextValues.col()];
-				//fill out the copy array with highest ranking modifications for each position.
-				copy[valuesIter.row()][valuesIter.col()] = highest != null && highest.compareTo(current) != 0 ? highest : current;
-								
-			}
-			
-			indexTexture.putSubImage(leftX, bottomY, width, height, copy);
-			
-		} else indexTexture.putSubImage(leftX, bottomY, width, height, values);
+		refreshImage(leftX , bottomY , width , height);
 
 	}
 	
@@ -945,50 +958,21 @@ public class Artboard implements SCShutDown {
 		Objects.requireNonNull(pixels);		
 		checkParameters(leftX, bottomY, width, height);
 		
-		try(MemoryStack stack = MemoryStack.stackPush()) {
+		for(int row = 0 ; row < height ; row++) for(int col = 0 ; col < width ; col++) {
 
-			StackOrHeapAllocation allocation = Artboards.stackOrHeapBuffer(stack, width * IndexTexture.pixelSizeBytes);
-			ByteBuffer buffer = allocation.buffer();
-		
-			for(int row = 0 ; row < height ; row++) {
-				
-				int artboardY = bottomY + row;
-								
-				for(int col = 0 ; col < width ; col++) {
-				
-					int artboardX = leftX + col;
-					
-					//first handle layer logic
-					
-					LookupPixel x = pixels[row][col];
-					if(x == null) { 
-						
-						if(activeLayer.containsModificationTo(artboardX, artboardY)) activeLayer.remove(artboardX , artboardY);
-						
-					} else putInActiveLayer(x, artboardX , artboardY);
-					
-					//then handle pixel buffer
-					
-					if(isActiveLayerVisual) {
-						
-						VisualLayer next = getHighestRankLayerModifying(artboardX, artboardY);
-						if(next != null) x = next.get(artboardX , artboardY);
-						else x = getBackgroundColorIndices(artboardX , artboardY);
-						
-					} else x = getBackgroundColorIndices(artboardX , artboardY);
-							
-				 	buffer.put(x.lookupX()).put(x.lookupY());					
-										
-				}
-				
-				indexTexture.putSubImage(leftX, artboardY , width, 1 , buffer.flip());
+			int artboardX = leftX + col , artboardY = bottomY + row;
+			LookupPixel x = pixels[row][col];
 
-			}
-		
-			allocation.free();
-			
+			if(x == null) {
+
+				if(activeLayer.containsModificationTo(artboardX, artboardY)) activeLayer.remove(artboardX , artboardY);
+
+			} else putInActiveLayer(x, artboardX , artboardY);
+
 		}
-		
+
+		refreshImage(leftX , bottomY , width , height);
+
 	}
 	
 	/**
@@ -1078,9 +1062,10 @@ public class Artboard implements SCShutDown {
 	 * @param pixel A {@code LayerPixel} containing the pixel values the index texture's pixel will point to
 	 */
 	@RenderThreadOnly public void writeToIndexTexture(int xIndex , int yIndex , int width , int height , LookupPixel pixel) {
-		
-		writeToIndexTexture(xIndex, yIndex, width, height, getColorPointedToBy(pixel));
-		
+
+		//write the lookup as is. Searching by its color could land on a different slot, such as a duplicate or a checker slot
+		indexTexture.putSubImage(xIndex, yIndex, width, height, pixel);
+
 	}
 	
 	/**
@@ -1137,84 +1122,57 @@ public class Artboard implements SCShutDown {
 	@RenderThreadOnly public void writeToTextureIfLayersAllow(int leftX , int bottomY , int width , int height , Pixel value) {
 		
 		Objects.requireNonNull(value);
-		checkParameters(leftX, bottomY, width, height);		
-				
-		try(MemoryStack stack = MemoryStack.stackPush()) {
+		checkParameters(leftX, bottomY, width, height);
 
-			StackOrHeapAllocation allocation = Artboards.stackOrHeapBuffer(stack, width * height * IndexTexture.pixelSizeBytes);
-			ByteBuffer buffer = allocation.buffer();
-			LookupPixel asLookup = toLookup(value);
-			
-			if(isActiveLayerVisual) {
-				
-				int activeLayerRank = getLayerRank((VisualLayer)activeLayer);
-				
-				RegionIterator iter = Artboards.region(leftX, bottomY, width, height);
-				while(iter.hasNext()) {
-					
-				 	RegionPosition next = iter.next();
-					
-					VisualLayer highestModifier = getHighestRankLayerModifying(next.col() , next.row());
-					int highestModifierRank = getLayerRank(highestModifier);
-					
-					//can modify
-					//active layers rank is less or equal to the highest
-					if(highestModifierRank == -1 || activeLayerRank <= highestModifierRank) asLookup.buffer(buffer);
-					else if(highestModifierRank > activeLayerRank) highestModifier.get(next.col(), next.row()).buffer(buffer);
-					else toLookup(getBackgroundColor(next.col(), next.row())).buffer(buffer);
-				
-				}
-				
-			} else asLookup.buffer(buffer);
-			
-			indexTexture.putSubImage(leftX, bottomY, width, height, buffer.flip());
-			
-			allocation.free();
-			
+		LookupPixel asLookup = toLookup(value);
+		LookupPixel[][] row = new LookupPixel[1][width];
+		for(int y = bottomY ; y < bottomY + height ; y++) {
+
+			for(int col = 0 ; col < width ; col++) row[0][col] = lookupIfLayersAllow(leftX + col , y , asLookup);
+			indexTexture.putSubImage(leftX , y , width , 1 , row);
+
 		}
-				
+
 	}
-	
+
 	@RenderThreadOnly public void writeToTextureIfLayersAllow(int leftX , int bottomY , int width , int height , Pixel[][] values) {
-		
+
 		Objects.requireNonNull(values);
-		checkParameters(leftX, bottomY, width, height);		
-		
-		if(isActiveLayerVisual) {
-			
-			int activeLayerRank = getLayerRank((VisualLayer)activeLayer);
+		checkParameters(leftX, bottomY, width, height);
 
-			RegionIterator regionIterator = Artboards.region(leftX, bottomY, width, height);
-			RegionIterator valuesIterator = Artboards.region(0 , 0 , width , height);
-			while(regionIterator.hasNext()) {
-				
-				RegionPosition regionPosition = regionIterator.next() , valuesPosition = valuesIterator.next();
-				Pixel currentPixel = values[valuesPosition.row()][valuesPosition.col()];
-				if(currentPixel == null) continue;
-				
-				int highestRankingMod = getLayerRank(getHighestRankLayerModifying(regionPosition.col() , regionPosition.row()));
-				if(highestRankingMod == -1 || activeLayerRank <= highestRankingMod) { 
-					
-					writeToIndexTexture2(regionPosition.col() , regionPosition.row() , 1 , 1 , currentPixel);
-					
-				}
-				
-			}
-			
-		} else { 
+		LookupPixel[][] row = new LookupPixel[1][width];
+		for(int y = 0 ; y < height ; y++) {
 
-			RegionIterator iter = Artboards.region(leftX , bottomY , width , height);
-			
-			for(Pixel[] row : values) for(Pixel col : row) {
-				
-				if(col == null) continue;				
-				RegionPosition position = iter.next();				
-				writeToIndexTexture2(position.col() , position.row() , 1 , 1, col);
-			
+			for(int col = 0 ; col < width ; col++) {
+
+				Pixel value = values[y][col];
+				int artboardX = leftX + col , artboardY = bottomY + y;
+				//null entries leave the image as the layers have it
+				row[0][col] = value == null ? compositeLookupAt(artboardX , artboardY) : lookupIfLayersAllow(artboardX , artboardY , toLookup(value));
+
 			}
-			
+
+			indexTexture.putSubImage(leftX , bottomY + y , width , 1 , row);
+
 		}
-		
+
+	}
+
+	/**
+	 * Returns {@code value} if it would be visible at {@code (xIndex , yIndex)} were it in the active layer, that is, if the active layer is
+	 * nonvisual or no layer above the active one modifies that position. Otherwise returns the composite there.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @param value lookup that would be written
+	 * @return The lookup to display at {@code (xIndex , yIndex)}.
+	 */
+	private LookupPixel lookupIfLayersAllow(int xIndex , int yIndex , LookupPixel value) {
+
+		if(!isActiveLayerVisual) return value;
+		if(isUpperRankLayerModifying(getLayerRank((VisualLayer)activeLayer) , xIndex , yIndex)) return compositeLookupAt(xIndex , yIndex);
+		return value;
+
 	}
 	
 	@RenderThreadOnly public void writeToTextureIfLayersAllow(CorrectedResult corrected , Pixel value) {
@@ -1938,29 +1896,6 @@ public class Artboard implements SCShutDown {
 	}
 	
 	/**
-	 * Returns whether at least one pixel of the pixels in the region specified by the parameters is modified by a layer of a greater rank
-	 * to the one at {@code index}.
-	 * 
-	 * @param index index in the visual layer list of the layer whose superior layers are being queried
-	 * @param xIndex x index of the bottom left corner of the region to query
-	 * @param yIndex y index of the bottom left corner of the region to query
-	 * @param width width of the region to query
-	 * @param height height of the region to query
-	 * @return {@code true} if at least one pixel of the region is modified by a layer of a greater rank than xIndex.
-	 */
-	public boolean bulkIsUpperRankLayerModifying(int index , int xIndex , int yIndex , int width , int height) {
-		
-		for(int row = 0 ; row < height ; row++) for(int col = 0 ; col < width ; col++) {
-			
-			if(isUpperRankLayerModifying(index , xIndex + col , yIndex + row)) return true;
-			
-		}
-		
-		return false;
-		
-	}
-	
-	/**
 	 * Returns whether the pixel at the given indices in the active layer is the same as {@code someColor}. 
 	 * 
 	 * @param someColor any pixel implementation
@@ -2139,23 +2074,27 @@ public class Artboard implements SCShutDown {
 	 * 
 	 */
 	@RenderThreadOnly public void showAllVisualLayers() {
-		
-		for(int i = visualLayers.size() - 1 ; i  >= 0 ; i--) visualLayers.get(i).show(this);
-		
+
+		forEachVisualLayer(layer -> layer.hiding(false));
+		showAllNonHiddenVisualLayers();
+
 	}
-	
+
 	/**
-	 * Invokes {@link cs.csss.project.VisualLayer#show(Artboard) show} on all layers of this artboard that are not marked as hidden.
+	 * Redraws this artboard's image from its non-hidden visual layers (or the active nonvisual layer, if one is active) and redraws their
+	 * lines.
 	 */
 	@RenderThreadOnly public void showAllNonHiddenVisualLayers() {
-		
-		for(int i = visualLayers.size() - 1 ; i  >= 0 ; i--) { 
-			
+
+		//one pass over the whole image instead of one per layer
+		refreshImage();
+		for(int i = visualLayers.size() - 1 ; i  >= 0 ; i--) {
+
 			VisualLayer x = visualLayers.get(i);
-			if(!x.hiding) x.show(this);
-			
+			if(!x.hiding) x.resetLines(this);
+
 		}
-		
+
 	}
 	
 	/**
@@ -2199,8 +2138,8 @@ public class Artboard implements SCShutDown {
 	 */
 	@RenderThreadOnly public LookupPixel getBackgroundColorIndices(int xIndex , int yIndex) {
 		
-		PalettePixel color = getBackgroundColor(xIndex , yIndex);
-		return putInPalette(color);
+		//the checker slots are not found by color search, so point at them directly
+		return backgroundColorIndexForPixelIndex(xIndex , yIndex);
 		
 	}
 	
@@ -2249,7 +2188,7 @@ public class Artboard implements SCShutDown {
 				
 			}
 		
-		} else if(activeLayer().hiding() && (mod = activeLayer().get(xIndex, yIndex)) != null) { 
+		} else if(!activeLayer().hiding() && (mod = activeLayer().get(xIndex, yIndex)) != null) {
 			
 			return getColorFromIndicesOfPalette(mod.lookupX, mod.lookupY);
 			
@@ -2490,21 +2429,12 @@ public class Artboard implements SCShutDown {
 	@RenderThreadOnly public void removePixel(int xIndex , int yIndex) {
 		
 		Layer active = activeLayer;
-		if(!active.containsModificationTo(xIndex, yIndex)) return;
+		//the texture must not change if the layer can't
+		if(active.locked() || !active.containsModificationTo(xIndex, yIndex)) return;
 		
 		active.remove(xIndex, yIndex);
-		
-		if(active instanceof VisualLayer visual) {
-			
-			int visualRank = getLayerRank(visual);			
-			if(isUpperRankLayerModifying(visualRank, xIndex, yIndex)) return;
-			
-			VisualLayer lowerRanking = getHighestLowerRankLayerModifying(visualRank, xIndex , yIndex);
-			if(lowerRanking == null) writeToIndexTexture(xIndex , yIndex , 1, 1, getBackgroundColor(xIndex , yIndex));
-			else writeToIndexTexture(xIndex , yIndex, 1, 1, lowerRanking.get(xIndex , yIndex));
-			
-		} else writeToIndexTexture(xIndex , yIndex , 1, 1, getBackgroundColor(xIndex , yIndex));
-		
+		refreshImage(xIndex , yIndex , 1 , 1);
+
 	}
 	
 	/**
@@ -2529,16 +2459,23 @@ public class Artboard implements SCShutDown {
 	 * @param height height of the region
 	 */
 	@RenderThreadOnly public void removePixels(int leftX , int bottomY , int width , int height) {
-		
+
+		Layer active = activeLayer;
+		//the texture must not change if the layer can't
+		if(active.locked()) return;
+
 		RegionIterator iter = Artboards.region(leftX, bottomY, width, height);
 		RegionPosition x;
 		while(iter.hasNext()) {
-			
+
 			x = iter.next();
-			removePixel(x.col() , x.row());
-			
+			if(active.containsModificationTo(x.col() , x.row())) active.remove(x.col() , x.row());
+
 		}
-		
+
+		//one refresh for the region rather than one upload per pixel
+		refreshImage(leftX , bottomY , width , height);
+
 	}
 	
 	/**
@@ -2551,19 +2488,10 @@ public class Artboard implements SCShutDown {
 	 */
 	public void hidePixel(int xIndex , int yIndex) {
 		
-		if(isActiveLayerVisual) {
-			
-			VisualLayer highest = getHighestRankLayerModifying(xIndex, yIndex);
-			if(highest != null) {
-				
-				VisualLayer lower = getHighestLowerRankLayerModifying(getLayerRank(highest), xIndex, yIndex);
-				if(lower != null) writeToIndexTexture(xIndex, yIndex, 1, 1, lower.get(xIndex, yIndex));
-				else writeToIndexTexture(xIndex , yIndex , 1 , 1 , getBackgroundColor(xIndex, yIndex));
-				
-			} else writeToIndexTexture(xIndex , yIndex , 1 , 1 , getBackgroundColor(xIndex, yIndex));
-			
-		} else writeToIndexTexture(xIndex , yIndex , 1 , 1 , getBackgroundColor(xIndex , yIndex));
-		
+		//with the highest layer modifying this position left out, what's beneath shows through, blended as usual
+		Layer highest = isActiveLayerVisual ? getHighestRankLayerModifying(xIndex, yIndex) : activeLayer;
+		writeToIndexTexture(xIndex , yIndex , 1 , 1 , compositeLookupAt(xIndex , yIndex , highest));
+
 	}
 	
 	/**
@@ -2601,9 +2529,8 @@ public class Artboard implements SCShutDown {
 		
 		if(isActiveLayerVisual) {
 			
- 			PalettePixel color = getHighestRankingColorForLayerModification(xIndex, yIndex);
-			if(color == null) color = getBackgroundColor(xIndex , yIndex);
-			return putInPalette(color);
+			LookupPixel mod = getHighestRankingLookupForLayerModification(xIndex, yIndex);
+			return mod != null ? mod : backgroundColorIndexForPixelIndex(xIndex , yIndex);
  			
 		} else {
 			
@@ -3095,9 +3022,14 @@ public class Artboard implements SCShutDown {
  		Logging.sysDebugln("Shutting down artboard " + name);
  		
 		vao.shutDown();
-		indexTexture.shutDown();
-		if(!isShallowCopy()) forAllLayers(layer -> layer.shutDown());
-		
+		//shallow copies share their source's texture and layers, which must stay alive for the source
+		if(!isShallowCopy()) {
+
+			indexTexture.shutDown();
+			forAllLayers(layer -> layer.shutDown());
+
+		}
+
 		Logging.sysDebugln("\tVAO Freed" , vao.isFreed() , "Texture Freed" , indexTexture.isFreed());
 		 		
 	}

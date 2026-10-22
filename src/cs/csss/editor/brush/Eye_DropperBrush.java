@@ -27,7 +27,18 @@ public class Eye_DropperBrush extends CSSSBrush {
 		else color = artboard.getColorFromIndicesOfPalette(layerPixel.lookupX, layerPixel.lookupY);
 		
 		return new SetActiveColorEvent(editor , color);
-		
+
+	}
+
+	@Override public boolean canUse(Artboard artboard, Editor editor, int xIndex, int yIndex) {
+
+		if(!super.canUse(artboard, editor, xIndex, yIndex) || !editor.cursorInBoundsForBrush()) return false;
+
+		//only pick when the color would change, otherwise holding the mouse would push an undoable event every frame
+		LayerPixel layerPixel = artboard.activeLayer().get(xIndex, yIndex);
+		if(layerPixel == null) return false;
+		return artboard.getColorFromIndicesOfPalette(layerPixel.lookupX, layerPixel.lookupY).compareTo(editor.selectedColorValues()) != 0;
+
 	}
 
 }

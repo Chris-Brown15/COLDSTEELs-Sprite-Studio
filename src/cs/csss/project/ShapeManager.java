@@ -137,11 +137,9 @@ public class ShapeManager implements SCShutDown {
  	
 	@RenderThreadOnly @Override public synchronized void shutDown() {
 
-		if(isFreed()) return;
-		
-		shutDown = true;
-		
-		for(Shape x : shapes) if(x instanceof SCShutDown asShutDown) asShutDown.shutDown();
+		if(isFreed()) return;		
+		shutDown = true;		
+		for(Shape x : shapes) x.shutDown();
 		
 	}
 
