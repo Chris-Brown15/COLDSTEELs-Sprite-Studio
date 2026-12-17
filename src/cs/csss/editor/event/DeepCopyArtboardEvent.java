@@ -44,7 +44,18 @@ public class DeepCopyArtboardEvent extends CSSSMemoryEvent {
 	@Override public void undo() {
 
 		project.removeArtboard(copy);
-		
+
+	}
+
+	/**
+	 * Returns the copy this event made.
+	 *
+	 * @return The copy, or {@code null} until the event is first done.
+	 */
+	public Artboard copy() {
+
+		return copy;
+
 	}
 
 	@Override public void shutDown() {

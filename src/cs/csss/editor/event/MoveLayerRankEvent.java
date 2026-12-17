@@ -25,8 +25,8 @@ import cs.csss.project.VisualLayer;
 	/**
 	 * Creates a move layer rank event.
 	 * 
-	 * @param artboard — the artboard whose layer is being rearranged
-	 * @param moveToThis — new rank to move this active layer to
+	 * @param artboard â€” the artboard whose layer is being rearranged
+	 * @param moveToThis â€” new rank to move this active layer to
 	 */
 	public MoveLayerRankEvent(final Artboard artboard , int moveToThis) {
 

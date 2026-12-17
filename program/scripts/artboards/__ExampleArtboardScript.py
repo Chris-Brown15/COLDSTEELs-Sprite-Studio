@@ -1,99 +1,96 @@
 '''
+How to write an artboard script. This file is the reference for all script types: the others point back here for what they share.
 
-This file is an example about how to create an artboard script. An artboard script is a script that receives the current artboard and does something to it. 
+Scripts are Python 2.7, run by Jython, which ships inside Sprite Studio, so nobody needs Python installed. Scripts call Sprite Studio's Java
+classes directly: import them like Python modules (from cs.csss.project import Artboard) and call their public methods.
 
-Sprite Studio is based on events. Almost everything that happens in Sprite Studio is an event. Users can create their own events via Python scripting, and this file gives an 
-outline about how to do that. 
+THE FOUR SCRIPT TYPES
+Each type has its own folder in program/scripts:
+	artboards	act on the current artboard (this file)
+	projects	act on the whole project
+	brushes		make a brush for the brush strip
+	exporters	write exported images in a format of their own
 
-Each .py file should have a function whose name is the name of the script file (sans .py), as well as a a function called isRenderEvent(), which returns a boolean, and a 
-function named isTransientEvent(). These three functions are called by Sprite Studio in order to create an event, so they are necessary. 
+EVERY SCRIPT DECLARES ITS API VERSION
+	scriptApiVersion = 1
+Sprite Studio refuses scripts written for another version of the scripting API and says which version they need.
 
-The function named after the file's name takes two parameters and must return something. The two parameters are the current artboard and the editor. These are what your event 
-will use to make some change to the project. The returned object should, at a bare minimum, have a _do() method. In addition to this, you can give the object an undo() method
-and a shutDown() method. You should also store all that you need to properly do and undo your event within the class instance. Any native resources you retrieve must be freed
-via the shutDown() method. 
+WHAT AN ARTBOARD SCRIPT DEFINES
+	scriptApiVersion	required, see above
+	takesArguments		optional, False if missing. If True, the user is asked to type arguments before the script runs.
+	argumentDialogueText	optional, text shown when asking for arguments.
+	a function named after the file (without .py), receiving (artboard , editor), or (artboard , editor , arguments) if takesArguments is
+	True. arguments is a Java List of strings: what the user typed, split on spaces, with "double quotes" grouping words.
 
-Thus, the best option is to return an instance of a class.
+The function returns an event, an instance of a class extending CSSSEvent, which Sprite Studio then does and puts on the undo stack.
+It may return None instead when there is nothing to do; nothing is pushed then.
 
-What is 'isRenderEvent()?'
-Basically, if an event does any graphics-related tasks, it must be a render event. Any functions which interact with the graphics card somewhere along the line must be called in 
-the render thread, which is not the main thread (as of now) in Sprite Studio. So the isRenderEvent() function returns a boolean which tells Sprite Studio whether the associated 
-event is a render event or not.
+EVENTS
+Almost every change in Sprite Studio is an event. An event extends cs.csss.editor.event.CSSSEvent and calls its constructor with two
+booleans:
+	isRenderEvent		True if the event changes pixels, or anything else on the graphics card. Render events run on the render
+				thread, which is not the main thread when Sprite Studio is launched with -mt. Anything that changes an
+				artboard's pixels must be a render event.
+	isTransientEvent	True if the event can't be undone. It isn't kept on the undo stack. It still defines undo(), which
+				does nothing.
 
-What is 'isTransientEvent()?'
-This is a function returning a boolean which tells Sprite Studio whether the associated event can be undone. There are a limited number of slots for events that can be undone,
-and if an event is not undoable, it is said to be transient. This way, when the event is done its first time, it is not kept in memory (so a user cannot undo it).
+	_do()	does the event's work. It runs again when the user redoes the event, so it must give the same result every time.
+	undo()	takes the work back. To undo pixel changes, save the active layer's pixels the first time _do() runs, with
+		artboard.getRegionOfLayerPixels(leftX , bottomY , width , height), and put them back in undo() with
+		artboard.replace(leftX , bottomY , width , height , savedPixels). See GrayGradient.py.
 
-What should be in the '__init__()?'
-First of all the self parameter should probably be in the init function because your event should contain at least some data so it can do its job. In addition to self, your 
-event's constructor must take two arguments, which I recommend you call artboard and editor respectively. Since these are the objects you need to modify the project, they are 
-probably necessary for you to cache in your event instance.
-The __init__() method may also do some work and gather some other data, but be careful because your __init__() function is not called in the render thread, so avoid doing 
-anything relevent to graphics in the constructor, and instead hold off that until the _do() method.
+__init__() runs on the main thread when the event is made. Don't change pixels there; do that in _do().
 
-What is '_do()?'
-This is the method that is invoked by Sprite Studio when it comes time to actually execute the event. It is also called when the event is redone, i.e., it was previously undone, 
-but now the user wants to do it again. This should be the method that does the work of the event. 
+An event that holds memory that must be freed by hand, such as a Java ByteBuffer, extends cs.csss.editor.event.CSSSMemoryEvent instead
+and defines shutDown() and isFreed(). Sprite Studio calls shutDown() once the event can no longer be undone or redone, as for its own
+events. Its constructor takes a third value, when to shut down: CSSSMemoryEvent.SHUTDOWN_ON_REMOVE_FROM_UNDO,
+CSSSMemoryEvent.SHUTDOWN_ON_REMOVE_FROM_REDO, or both joined with |.
 
-What is 'undo()?'
-This is the method that is invoked by Sprite Studio if a user wants to undo the event they just did. This is an optional method, but if your event is undoable, you need to also
-have your isTransientEvent() return False.
+THE SELECT AREA SELECTION
+Scripts don't select pixels themselves. The user selects with the Select Area brush (rectangle or lasso), then runs a script, which reads
+the selection with editor.selectAreaSelection():
+	selection.active()		whether anything is selected
+	selection.artboard()		the artboard it is on; check it is the artboard your script was given
+	selection.leftX() , .bottomY() , .width() , .height()	its bounds, in the artboard's pixel indices
+	selection.mask()		None if every pixel of the bounds is selected, otherwise a grid indexed [row][column] from the
+					bounds' bottom left, True where selected
+See GradientSelection.py and SelectionToArtboard.py.
 
-What is 'shutDown()?'
-This is another optional method which can be created if your event contains memory, whether a pointer, a file, or something else, that needs to be manually freed. 
+ERRORS
+When a script raises an error, Sprite Studio shows it in a notification with the end of the Python traceback and keeps running. The whole
+traceback is written to the console, so launch Sprite Studio with a console while writing scripts.
 
-Some additional tips:
+EDITING SCRIPTS
+A script is loaded again whenever its file changes, so edits take effect the next time it runs. Module level variables keep their values
+between runs until then.
 
-1) You should launch Sprite Studio with a console so you can see the outputs of print statements.
+WHAT SCRIPTS SHOULDN'T TOUCH
+Nonvisual layers hold data that follows the NVQ specification, and level tiles follow STEEL's Tiles. Scripts aren't given ways to edit
+either, and artboard and project scripts don't run while a nonvisual layer is active.
 
-2) You should also launch Sprite Studio with the -d argument when testing and developing a script. This has a few effects, but mainly, it prevents caching the metadata of your 
-   script, so you have hot reloading of scripts.
-
-3) You should hold off storing most data in your event instance until _do(). However, it is highly recommended you keep as little memory attached to your events as possible 
-   because they last a long time, and nothing can be freed until (likely) hundreds of additional events have happened.
-
-4) If you have to store offheap data for your event, such as a Java ByteBuffer, make sure to do two things. First, only assign the ByteBuffer one time, i.e., wrap your assignment
-   of the instance field in a guard of some type so the assignment doesn't happen if the object has already been assigned before. Secondly, make sure you implement a shutDown()
-   method for your instance and free the ByteBuffer there. But try to avoid the need for ByteBuffer at all costs.
-
-5) isRenderEvent() and isTransientEvent() are only invoked one time, so don't rely on them being invoked for anything and never call them yourself, but make sure their return 
-   results are accurate to avoid crashes and memory leaks.
-
-6) If you get a strange crash while writing a script which results in an accompanying .log file somewhere (probably in the CSSS.jar), this means either you segmentation faulted 
-   or invoked a graphics function outside the graphics thread. If your isRenderEvent() returns False, try making it return True. If that doesn't help, see if you can find a 
-   memory leak. If you definitely cannot find any, send the .log file to chris@steelsoftworks.net.
-
-This file shows the basic outline of how to create artboard event scripts, see other .py files in the folder in which this file was found to see more sophisticated examples.
-
+This example prints the arguments it was given when done, and prints them reversed when undone.
 '''
-from java.lang import System
+from cs.csss.editor.event import CSSSEvent
+from java.lang import StringBuilder
+
+scriptApiVersion = 1
+takesArguments = True
+argumentDialogueText = "This text appears when the user is asked for arguments. Separate them with spaces."
 
 def __ExampleArtboardScript(artboard , editor , arguments):
-	return ExampleScript(artboard , editor , arguments)
+	return ExampleEvent(artboard , arguments)
 
-isRenderEvent = False
-isTransientEvent = False
-takesArguments = True
-argumentDialogueText = "This text will appear when the user is prompted to imput arguments. Input text separated by spaces."
-
-class ExampleScript:
-	def __init__(self , artboard , editor , arguments):	
+class ExampleEvent(CSSSEvent):
+	def __init__(self , artboard , arguments):
+		#printing changes no pixels, so this isn't a render event, and it can be undone, so it isn't transient
+		super(ExampleEvent , self).__init__(False , False)
 		self.artboard = artboard
-		self.editor = editor
 		self.arguments = arguments
 
 	def _do(self):
-		for x in self.arguments:
-			System.out.println(x)
+		for argument in self.arguments:
+			print(argument)
 
 	def undo(self):
-		for x in self.arguments:
-			System.out.println(self.reverse(x))
-
-	def shutDown(self):
-		System.out.println("Shutting Down")
-
-	def reverse(self , string):
-		from java.lang import StringBuilder
-		builder = StringBuilder(string)
-		return builder.reverse()
+		for argument in self.arguments:
+			print(StringBuilder(argument).reverse().toString())

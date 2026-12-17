@@ -1,8 +1,6 @@
 package cs.csss.misc.files;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,14 +50,6 @@ public class CSFile {
 	
 	protected String name;
 	protected final CSFolder location;
-	protected FileComposition composition;
-	
-	public CSFile(final CSFolder location , final String name , FileComposition composition)  {
-
-		this(location , name);		
-		this.composition = composition;	
-		
-	}
 
 	public CSFile(final CSFolder location , final String name) {
 
@@ -90,53 +80,9 @@ public class CSFile {
 	}
 	
 	public File asFile() {
-		
+
 		return new File(getRealPath());
-		
-	}
-	
-	public CSFile copyInto(CSFolder location) {
-		
-		CSFile copy = new CSFile(location , this.name , composition);
-		write();
-		return copy;
-		
+
 	}
 
-	public void write() {
-		
-		File f = asFile();
-		
-		if(composition == null) return;
-		
-		try(FileOutputStream writer = new FileOutputStream(f)) {
-			
-			composition.write(writer);
-			
-		} catch (IOException e) {
-			
-			e.printStackTrace();
-			
-		}
-		
-	}
-	
-	public void read() {
-
-		File f = asFile();
-		
-		if(composition == null) return;
-		
-		try(FileInputStream reader = new FileInputStream(f)) {
-			
-			composition.read(reader);
-			
-		} catch (IOException e) {
-
-			e.printStackTrace();
-			
-		}
-		
-	}
-	
 }

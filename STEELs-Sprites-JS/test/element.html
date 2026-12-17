@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>steels-sprite element test</title>
+</head>
+<body>
+<pre id="log"></pre>
+<p id="result">running</p>
+<div id="stage"></div>
+<div id="far" style="margin-top: 4000px"></div>
+<script type="module">
+	//tests the <steels-sprite> element with the axe spin Sprite Studio exported from data/projects/Axe Spin 3.ctsp.
+	//with ?reduced the runner emulates prefers-reduced-motion, so sprites must not start on their own.
+	import { loadImage } from "../src/index.js";
+
+	const reduced = new URLSearchParams(location.search).has("reduced");
+	const log = document.getElementById("log");
+	let checks = 0 , failures = 0;
+	const check = (condition , what) => { checks++; if(!condition) { failures++; log.textContent += `FAIL: ${what}\n`; } };
+	const sleep = milliseconds => new Promise(resolve => setTimeout(resolve , milliseconds));
+	const until = async (condition , milliseconds = 3000) => { const end = performance.now() + milliseconds; while(!condition() && performance.now() < end) await sleep(10); return condition(); };
+
+	const SRC = "../example/axe-spin/Axe Spin 2.ctsa" , IMAGE = "../example/axe-spin/Axe Spin 3.png";
+
+	function sprite(attributes , parent = document.getElementById("stage")) {
+
+		const element = document.createElement("steels-sprite");
+		const events = { load: 0 , error: 0 , end: 0 , frames: [] };
+		element.addEventListener("load" , () => events.load++);
+		element.addEventListener("error" , () => events.error++);
+		element.addEventListener("end" , () => events.end++);
+		element.addEventListener("frame" , event => events.frames.push(event.detail.index));
+		for(const [name , value] of Object.entries(attributes)) element.setAttribute(name , value);
+		parent.append(element);
+		return { element , events };
+
+	}
+
+	//what frame index looks like at the given scale, drawn straight from the sheet
+	async function reference(index , scale) {
+
+		const sheet = await loadImage(IMAGE);
+		const canvas = document.createElement("canvas");
+		canvas.width = canvas.height = 75 * scale;
+		const context = canvas.getContext("2d" , { willReadFrequently: true });
+		context.imageSmoothingEnabled = false;
+		context.drawImage(sheet , index * 75 , 0 , 75 , 75 , 0 , 0 , 75 * scale , 75 * scale);
+		return context.getImageData(0 , 0 , canvas.width , canvas.height).data;
+
+	}
+
+	function shown(element) {
+
+		const canvas = element.shadowRoot.querySelector("canvas");
+		return canvas.getContext("2d").getImageData(0 , 0 , canvas.width , canvas.height).data;
+
+	}
+
+	const same = (a , b) => a.length === b.length && a.every((value , i) => value === b[i]);
+
+	try {
+
+		check(customElements.get("steels-sprite") !== undefined , "steels-sprite is defined");
+
+		//two sprites of the same export: one image download between them
+		const a = sprite({ src: SRC , image: IMAGE , scale: 2 });
+		const b = sprite({ src: SRC , image: IMAGE , scale: 3 , speed: 2 });
+		check(await until(() => a.events.load === 1 && b.events.load === 1) , "both sprites load");
+		const downloads = performance.getEntriesByType("resource").filter(entry => entry.name.endsWith("Axe%20Spin%203.png")).length;
+		check(downloads === 1 , `the shared image downloaded once (${downloads})`);
+
+		const canvas = a.element.shadowRoot.querySelector("canvas");
+		check(canvas.style.width === "150px" && canvas.style.height === "150px" , `scale 2 makes a 150px sprite (${canvas.style.width})`);
+		check(a.element.animation.frames.length === 8 , "the element exposes its animation");
+
+		if(!reduced) {
+
+			check(await until(() => a.events.frames.length >= 4) , `autoplay advances frames (${a.events.frames.join(" ")})`);
+			check(a.events.frames.every((frame , i) => frame === (i + 1) % 8) , `frame events in order: ${a.events.frames.join(" ")}`);
+			check(b.events.frames.length > a.events.frames.length , `speed 2 plays faster (${b.events.frames.length} vs ${a.events.frames.length})`);
+
+		} else {
+
+			await sleep(300);
+			check(a.events.frames.length === 0 && !a.element.playing , `reduced motion holds the first frame (${a.events.frames.length} changes)`);
+			a.element.play();
+			check(await until(() => a.events.frames.length >= 2) , "play() starts it anyway");
+
+		}
+
+		//pause, then show a chosen frame: the canvas holds exactly that frame
+		a.element.pause();
+		const pausedAt = a.events.frames.length;
+		a.element.goTo(3);
+		await sleep(250);
+		check(a.events.frames.length === pausedAt , "paused sprites don't change frame");
+		check(same(shown(a.element) , await reference(3 , 2)) , "goTo(3) shows exactly frame 3 at scale 2");
+
+		//changing scale resizes and redraws
+		a.element.setAttribute("scale" , "1");
+		check(canvas.style.width === "75px" && same(shown(a.element) , await reference(3 , 1)) , "scale 1 redraws frame 3 at 75px");
+
+		//play once
+		const once = sprite({ src: SRC , image: IMAGE , loop: "false" , speed: 8 , autoplay: reduced ? "false" : "true" });
+		await until(() => once.events.load === 1);
+		if(reduced) once.element.play();
+		check(await until(() => once.events.end === 1) , "a sprite that doesn't loop fires end");
+		check(once.element.animation.currentFrame === 7 && !once.element.playing , "it stops on its last frame");
+		check(same(shown(once.element) , await reference(7 , 1)) , "and shows the last frame");
+		const endedFrames = once.events.frames.length;
+		await sleep(200);
+		check(once.events.frames.length === endedFrames , "it stays stopped");
+		once.element.play();
+		check(await until(() => once.events.end === 2) , "play() runs it again from the start");
+
+		//autoplay off
+		const waiting = sprite({ src: SRC , image: IMAGE , autoplay: "false" });
+		await until(() => waiting.events.load === 1);
+		await sleep(250);
+		check(waiting.events.frames.length === 0 && same(shown(waiting.element) , await reference(0 , 1)) , "autoplay=false shows frame 0 and waits");
+
+		//out of view sprites don't update until they're scrolled to
+		const far = sprite({ src: SRC , image: IMAGE } , document.getElementById("far"));
+		await until(() => far.events.load === 1);
+		far.element.play();
+		await sleep(300);
+		check(far.events.frames.length === 0 , `an offscreen sprite holds still (${far.events.frames.length} changes)`);
+		far.element.scrollIntoView();
+		check(await until(() => far.events.frames.length >= 2) , "it plays once scrolled into view");
+		window.scrollTo(0 , 0);
+
+		//errors
+		const missing = sprite({ src: "nowhere.ctsa" , image: IMAGE });
+		check(await until(() => missing.events.error === 1) , "a missing file fires error");
+
+		//an animation with no frames loads and draws nothing
+		const empty = sprite({ src: "../example/axe-spin/Axe Spin.ctsa" , image: IMAGE });
+		check(await until(() => empty.events.load === 1) && empty.element.animation.frames.length === 0 , "an empty animation loads");
+
+		//removing a sprite stops it
+		b.element.remove();
+		const removedFrames = b.events.frames.length;
+		await sleep(200);
+		check(b.events.frames.length === removedFrames , "a removed sprite stops");
+
+	} catch(error) {
+
+		failures++;
+		log.textContent += `ERROR: ${error.stack ?? error}\n`;
+
+	}
+
+	const result = failures === 0 ? `PASS ${checks} checks` : `FAIL ${failures} of ${checks} checks`;
+	document.getElementById("result").textContent = result;
+	document.title = result;
+
+</script>
+</body>
+</html>

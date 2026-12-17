@@ -43,10 +43,21 @@ public class CreateArtboardEvent extends CSSSMemoryEvent {
 	}
 
 	@Override public void undo() {
-		
+
 		project.removeArtboard(artboard);
 		if(project.currentArtboard() == artboard) project.currentArtboard(null);
-		
+
+	}
+
+	/**
+	 * Returns the artboard this event made.
+	 *
+	 * @return The artboard, or {@code null} until the event is first done.
+	 */
+	public Artboard artboard() {
+
+		return artboard;
+
 	}
 
 	@Override public void shutDown() {

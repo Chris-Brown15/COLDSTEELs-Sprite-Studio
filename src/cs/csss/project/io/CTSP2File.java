@@ -10,7 +10,8 @@ import java.util.Iterator;
 
 import org.joml.Vector2f;
 
-import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.CurveLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.editor.line.Line;
 import cs.csss.editor.line.LinearLine;
 import cs.csss.editor.shape.Ellipse;
@@ -18,9 +19,12 @@ import cs.csss.editor.shape.Rectangle;
 import cs.csss.editor.shape.Shape;
 import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
+import cs.csss.engine.TextSettings;
+import cs.csss.engine.TextSettings.Alignment;
 import cs.csss.project.Artboard;
 import cs.csss.project.CSSSProject;
 import cs.csss.project.Layer;
+import cs.csss.project.TextNote;
 import cs.csss.project.VisualLayer;
 
 /**
@@ -31,7 +35,12 @@ public class CTSP2File extends CTSPFile {
 	/**
 	 * Version for the project file.
 	 */
-	public static final int FILE_VERSION = 20240401;
+	public static final int FILE_VERSION = 20261022;
+
+	/**
+	 * Version of project files saved before text notes, which are still read.
+	 */
+	public static final int NO_TEXT_NOTES_FILE_VERSION = 20240401;
 	
 	/**
 	 * String written at the beginning of all CTSP2 files. 
@@ -43,7 +52,20 @@ public class CTSP2File extends CTSPFile {
 	 */
 	public static final String FILE_EXTENSION = ".ctsp2"; 
 
+	/**
+	 * Written in place of an ellipse's iteration count, which ellipses no longer have, to mark that its saved width and height are its exact
+	 * box. Older files have a positive count there, and their ellipses were one pixel wider and taller than their saved size.
+	 */
+	public static final float EXACT_ELLIPSE_BOX = -1f;
+
+	/**
+	 * Written in the float after a bezier line chunk's line, which was unused, to tell bezier lines and curves apart. Curves are saved with
+	 * the bezier lines, so older versions load them as bezier lines.
+	 */
+	public static final float BEZIER_KIND = 0f , CURVE_KIND = 1f;
+
 	private ArtboardShapesAndLinesChunk[] artboardShapeAndLineChunks;
+	private TextNoteChunk[] textNoteChunks;
 	
 	/**
 	 * Write constructor for a CTSP2 file. 
@@ -54,7 +76,32 @@ public class CTSP2File extends CTSPFile {
 	public CTSP2File(CSSSProject project , String saveAs) {
 
 		super(project , saveAs , FILE_EXTENSION);
-		
+
+	}
+
+	/**
+	 * Write constructor for a file that extends the CTSP2 format and has its own extension.
+	 *
+	 * @param project project to write
+	 * @param saveAs name for the resulting file
+	 * @param extension extension of the resulting file
+	 */
+	protected CTSP2File(CSSSProject project , String saveAs , String extension) {
+
+		super(project , saveAs , extension);
+
+	}
+
+	/**
+	 * Read constructor for a file that extends the CTSP2 format and has its own extension.
+	 *
+	 * @param fileName name of the file to load
+	 * @param extension extension of the file
+	 */
+	protected CTSP2File(String fileName , String extension) {
+
+		super(fileName , extension);
+
 	}
 
 	/**
@@ -80,6 +127,19 @@ public class CTSP2File extends CTSPFile {
 		
 	}
 
+	/**
+	 * Returns the text note chunks read from disk, which is empty for files saved before text notes. A call {@link #read()} must precede
+	 * this method.
+	 *
+	 * @return Array containing the text note chunks.
+	 */
+	public TextNoteChunk[] textNoteChunks() {
+
+		verifyReadValid();
+		return textNoteChunks;
+
+	}
+
 	/*
 	 * WRITE METHODS
 	 * TODO
@@ -92,6 +152,7 @@ public class CTSP2File extends CTSPFile {
 		super.write(writer);
 		putInt(numberArtboardShapeAndLineChunks() , writer);
 		writeArtboardShapesAndLinesChunks(writer);
+		writeTextNoteChunks(writer);
 		
 	}
 
@@ -106,6 +167,28 @@ public class CTSP2File extends CTSPFile {
 		
 	}
 
+	protected void writeTextNoteChunks(FileOutputStream writer) throws IOException {
+
+		putInt(project.textNotes().size() , writer);
+
+		for(TextNote x : project.textNotes()) {
+
+			TextSettings settings = x.settings();
+			putString(settings.text() , writer);
+			putString(settings.font() , writer);
+			putInt(settings.size() , writer);
+			putInt(settings.color() , writer);
+			putInt(settings.lineSpacing() , writer);
+			putInt(settings.alignment().ordinal() , writer);
+			putInt(settings.cutoff() , writer);
+			putInt(x.leftX() , writer);
+			putInt(x.bottomY() , writer);
+			putBoolean(x.hidden() , writer);
+
+		}
+
+	}
+
 	protected void writeArtboardShapesAndLinesChunks(FileOutputStream writer) throws IOException {
 		
 		Iterator<Artboard> artboards = project.nonShallowCopiedArtboards();
@@ -117,7 +200,7 @@ public class CTSP2File extends CTSPFile {
 			int numberRectangles = x.numberRectangles();
 			
 			int numberLinearLines = x.numberLinearLines();
-			int numberBezierLines = x.numberBezierLines();
+			int numberBezierLines = x.numberPointLines();
 			
 			if(numberEllipses + numberRectangles + numberLinearLines + numberBezierLines == 0) continue;
 			
@@ -196,7 +279,7 @@ public class CTSP2File extends CTSPFile {
 		writeShapeChunk(artboard , layerIndex , owner , writeThis , writer);
 		putInt(writeThis.xRadius() , writer);
 		putInt(writeThis.yRadius() , writer);
-		putFloat(writeThis.iterations() , writer);
+		putFloat(EXACT_ELLIPSE_BOX , writer);
 		
 	}
 	
@@ -229,7 +312,7 @@ public class CTSP2File extends CTSPFile {
 		for(int i = 0; layers.hasNext() ; i++) {
 			
 			Layer next = layers.next();
-			Iterator<BezierLine> lines = next.bezierLinesIterator();
+			Iterator<PointLine> lines = next.pointLinesIterator();
 			while(lines.hasNext()) writeBezierLineChunk(i , next , lines.next() , writer);
 						
 		}
@@ -242,11 +325,11 @@ public class CTSP2File extends CTSPFile {
 		
 	}
 	
-	private void writeBezierLineChunk(int layerIndex , Layer owner , BezierLine writeThis , FileOutputStream writer) throws IOException {
+	private void writeBezierLineChunk(int layerIndex , Layer owner , PointLine writeThis , FileOutputStream writer) throws IOException {
 		
 		writeLineChunk(layerIndex , owner , writeThis , writer);
 		
-		putFloat(0f , writer);
+		putFloat(writeThis instanceof CurveLine ? CURVE_KIND : BEZIER_KIND , writer);
 		putInt(writeThis.numberControlPoints() , writer);
 		
 		for(Iterator<Vector2f> points = writeThis.controlPoints() ; points.hasNext() ; ) { 
@@ -286,10 +369,11 @@ public class CTSP2File extends CTSPFile {
 		if(!fileName.equals(FILE_NAME)) throw new IOException("File format invalid.");
 		
 		int fileVersion = getInt(reader);
-		if(fileVersion != FILE_VERSION) throw new IOException("File format invalid.");
+		if(fileVersion != FILE_VERSION && fileVersion != NO_TEXT_NOTES_FILE_VERSION) throw new IOException("File format invalid.");
 		
 		super.read(reader);
 		artboardShapeAndLineChunks = readArtboardShapesAndLinesChunks(reader);
+		textNoteChunks = fileVersion == FILE_VERSION ? readTextNoteChunks(reader) : new TextNoteChunk[0];
 		
 	}
 	
@@ -303,6 +387,29 @@ public class CTSP2File extends CTSPFile {
 		
 	}
 	
+	protected TextNoteChunk[] readTextNoteChunks(FileInputStream reader) throws IOException {
+
+		TextNoteChunk[] chunks = new TextNoteChunk[getInt(reader)];
+		for(int i = 0 ; i < chunks.length ; i++) {
+
+			TextSettings settings = new TextSettings(
+				getString(reader) ,
+				getString(reader) ,
+				getInt(reader) ,
+				getInt(reader) ,
+				getInt(reader) ,
+				Alignment.values()[getInt(reader)] ,
+				getInt(reader)
+			);
+
+			chunks[i] = new TextNoteChunk(settings , getInt(reader) , getInt(reader) , getBoolean(reader));
+
+		}
+
+		return chunks;
+
+	}
+
 	protected ArtboardShapesAndLinesChunk[] readArtboardShapesAndLinesChunks(FileInputStream reader) throws IOException {
 		
 		int numberArtboardChunks = getInt(reader);
@@ -520,6 +627,16 @@ public class CTSP2File extends CTSPFile {
 		LineChunk line
 	) {}
 	
+	/**
+	 * Contains loaded data of a text note.
+	 *
+	 * @param settings the text of the note and how it looks
+	 * @param leftX world x coordinate of the left side of the note
+	 * @param bottomY world y coordinate of the bottom of the note
+	 * @param hidden whether the note is hidden
+	 */
+	public record TextNoteChunk(TextSettings settings , int leftX , int bottomY , boolean hidden) {}
+
 	/**
 	 * Contains loaded data common to all bezier lines.
 	 */

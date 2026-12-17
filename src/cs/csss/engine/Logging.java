@@ -20,8 +20,11 @@ public class Logging {
 	private static final String DEBUG_PRINT_PREFIX = "[DEBUG] " , LOG_FILE_TYPE = ".txt";
 	private static final PrintStream stdOut = System.out , stdErr = System.err;
 	static PrintStream fileOut , fileErr;
+	//in the command line mode, standard output carries results, so logs go here instead: standard output with -d, otherwise nowhere
+	private static boolean cliLogging = false;
+	private static PrintStream cliLog = null;
 	
-	static void initialize(boolean printToFile) throws IOException {
+	static void initialize(boolean printToFile , boolean printVersion) throws IOException {
 		
 		Logging.printToFile = printToFile;
 		
@@ -34,8 +37,31 @@ public class Logging {
 			
 		}
 		
-		sysoutln(String.format("Version: %s" , Engine.VERSION_STRING));
+		if(printVersion) printVersion();
 		
+	}
+
+	/**
+	 * Prints Sprite Studio's version as a log line.
+	 */
+	static void printVersion() {
+
+		sysoutln(String.format("Version: %s" , Engine.VERSION_STRING));
+
+	}
+
+	/**
+	 * Sends this class's log lines, debug lines included, to {@code log} instead of System.out and System.err, as the command line mode
+	 * needs: there, System.out is standard error, and logs aren't errors. Errors printed with {@link #syserrln(Object...)} still go to
+	 * standard error.
+	 *
+	 * @param log {@link cs.csss.annotation.Nullable @Nullable} stream for logs, or {@code null} to drop them
+	 */
+	static void logTo(PrintStream log) {
+
+		cliLogging = true;
+		cliLog = log;
+
 	}
 	
 	/**
@@ -89,7 +115,9 @@ public class Logging {
 	 */
 	public static void sysDebugln(Object... x) {
 		
-		if(Engine.isDebug()) syserrln(x);
+		if(!Engine.isDebug()) return;
+		if(cliLogging) sysoutInternal(true , x);
+		else syserrln(x);
 				
 	}
 
@@ -101,13 +129,25 @@ public class Logging {
 	 */
 	public static void sysDebug(Object...x) {
 		
-		if(Engine.isDebug()) syserr(x);
+		if(!Engine.isDebug()) return;
+		if(cliLogging) sysoutInternal(false , x);
+		else syserr(x);
 		
 	}
 	
 	private static void sysoutInternal(boolean lineFeed , Object... x) {
 
 		String print = stringFromVararg(x);
+
+		if(cliLogging) {
+
+			if(cliLog == null) return;
+			cliLog.print(print);
+			if(lineFeed) cliLog.print('\n');
+			cliLog.flush();
+			return;
+
+		}
 		
 		System.out.print(print);
 		if(lineFeed) System.out.print('\n');

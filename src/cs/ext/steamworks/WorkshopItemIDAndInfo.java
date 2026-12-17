@@ -63,7 +63,7 @@ public class WorkshopItemIDAndInfo {
 	/**
 	 * Returns whether this {@code WorkshopItemIDAndInfo} instance has a tag equaling {@code tag}.
 	 * 
-	 * @param tag — a tag string
+	 * @param tag â€” a tag string
 	 * @return {@code true} if this {@code WorkshopItemIDAndInfo} instance has the given tag.
 	 */
 	public boolean hasTag(String tag) {

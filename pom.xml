@@ -1,0 +1,144 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<groupId>net-steelsoftworks</groupId>
+	<artifactId>cs-sprite-studio</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<name>COLDSTEEL's Sprite Studio</name>
+	<description>Pixel art and sprite animation editor</description>
+
+	<packaging>jar</packaging>
+
+	<properties>
+		<!-- STEEL Core is compiled for Java 25, so Sprite Studio must be too -->
+		<maven.compiler.release>25</maven.compiler.release>
+		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+		<steel-core.version>1.0.0</steel-core.version>
+		<nvq.version>0.1.0-SNAPSHOT</nvq.version>
+		<!-- matches the LWJGL STEEL Core is built against -->
+		<lwjgl.version>3.4.2</lwjgl.version>
+		<lwjgl.natives>natives-windows</lwjgl.natives>
+		<jython.version>2.7.4</jython.version>
+		<steamworks4j.version>1.9.0</steamworks4j.version>
+		<main.module>CS_Sprite_Studio</main.module>
+		<main.class>cs.csss.engine.Launch</main.class>
+		<!-- arguments for mvn exec:exec; -ns skips Steam, -d is debug mode, -mt runs the renderer in its own thread -->
+		<app.args>-ns</app.args>
+		<!-- every LWJGL module loads native code; naming them all keeps Java from printing a warning for each -->
+		<native.access>--enable-native-access=ALL-UNNAMED,org.lwjgl,org.lwjgl.glfw,org.lwjgl.opengl,org.lwjgl.stb,org.lwjgl.nuklear,org.lwjgl.openal,org.lwjgl.tinyfd,org.lwjgl.nanovg,org.lwjgl.freetype,org.lwjgl.harfbuzz,org.lwjgl.lz4,org.python.jython2.standalone</native.access>
+	</properties>
+
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.lwjgl</groupId>
+				<artifactId>lwjgl-bom</artifactId>
+				<version>${lwjgl.version}</version>
+				<scope>import</scope>
+				<type>pom</type>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+
+	<dependencies>
+		<dependency>
+			<!-- brings LWJGL (GLFW, OpenGL, Nuklear, NanoVG, STB, OpenAL, FreeType, HarfBuzz, TinyFD, with Windows natives) and JOML -->
+			<groupId>net-steelsoftworks</groupId>
+			<artifactId>steel-core</artifactId>
+			<version>${steel-core.version}</version>
+			<!--
+				The two Steamworks jars STEEL Core lists split a package, which stops the module system from starting when every module on
+				the path is added. Sprite Studio names its own Steamworks below. STEEL Core's code doesn't use lwjgl3-awt.
+			-->
+			<exclusions>
+				<exclusion>
+					<groupId>com.code-disaster.steamworks4j</groupId>
+					<artifactId>steamworks4j</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>com.code-disaster.steamworks4j</groupId>
+					<artifactId>steamworks4j-server</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.lwjglx</groupId>
+					<artifactId>lwjgl3-awt</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<!-- NonVisual Query: nonvisual data is saved and exported as NVQ documents; mvn install in ../nvq puts it in ~/.m2 -->
+			<groupId>net-steelsoftworks</groupId>
+			<artifactId>nvq</artifactId>
+			<version>${nvq.version}</version>
+		</dependency>
+		<dependency>
+			<!-- STEEL's Tiles: tile sets (.ctst), level maps, the tiles panel, brush and overlay; mvn install in ../steels-tiles puts it in ~/.m2 -->
+			<groupId>net-steelsoftworks</groupId>
+			<artifactId>steels-tiles</artifactId>
+			<version>0.1.0-SNAPSHOT</version>
+			<!-- STEEL Core comes from Sprite Studio's own dependency, with its exclusions -->
+			<exclusions>
+				<exclusion>
+					<groupId>net-steelsoftworks</groupId>
+					<artifactId>steel-core</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<!-- project files are compressed with LZ4, which STEEL Core doesn't bring -->
+			<groupId>org.lwjgl</groupId>
+			<artifactId>lwjgl-lz4</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.lwjgl</groupId>
+			<artifactId>lwjgl-lz4</artifactId>
+			<classifier>${lwjgl.natives}</classifier>
+		</dependency>
+		<dependency>
+			<!-- runs Python scripts -->
+			<groupId>org.python</groupId>
+			<artifactId>jython-standalone</artifactId>
+			<version>${jython.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>com.code-disaster.steamworks4j</groupId>
+			<artifactId>steamworks4j</artifactId>
+			<version>${steamworks4j.version}</version>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<!-- sources stay where Eclipse had them rather than moving to src/main/java -->
+		<sourceDirectory>src</sourceDirectory>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<version>3.13.0</version>
+			</plugin>
+			<plugin>
+				<!-- mvn compile exec:exec launches Sprite Studio with the project folder as the working directory, so assets/ and program/ resolve -->
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>exec-maven-plugin</artifactId>
+				<version>3.6.3</version>
+				<configuration>
+					<executable>${java.home}/bin/java</executable>
+					<workingDirectory>${project.basedir}</workingDirectory>
+					<arguments>
+						<argument>${native.access}</argument>
+						<argument>--module-path</argument>
+						<modulepath/>
+						<!-- LWJGL's natives are only resolved when every module on the path is added -->
+						<argument>--add-modules</argument>
+						<argument>ALL-MODULE-PATH</argument>
+						<argument>--module</argument>
+						<argument>${main.module}/${main.class}</argument>
+						<argument>${app.args}</argument>
+					</arguments>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
+
+</project>

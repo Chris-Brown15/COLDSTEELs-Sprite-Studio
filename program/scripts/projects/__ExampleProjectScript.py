@@ -1,33 +1,41 @@
 '''
+How to write a project script. Read artboards/__ExampleArtboardScript.py first: project scripts work like artboard scripts, except:
+	the function named after the file receives (project , editor) instead of (artboard , editor), and
+	project scripts never take arguments, so takesArguments and argumentDialogueText do nothing here.
 
-This is an example of a project script. This type of script receives the entire project as its parameter so it can do much more than the
-artboard script. This is in fact the only difference between this type of script and the artboard script.
+The project's lists are Java iterators; walk them with hasNext() and next():
+	project.allArtboards()		every artboard
+	project.animations()		every animation
+	project.visualLayers()		the visual layer types every artboard has
 
-For more information, see the artboard scripts included in Sprite Studio for more information.
-
+This example prints the project's animations, visual layers and artboards. It changes nothing, so it isn't a render event, and it is
+transient: there is nothing to undo.
 '''
-from java.lang import System
+from cs.csss.editor.event import CSSSEvent
 
-isRenderEvent = False
-isTransientEvent = True
+scriptApiVersion = 1
 
 def __ExampleProjectScript(project , editor):
-	return PrintProjectInfoEvent(project , editor)
+	return PrintProjectEvent(project)
 
-class PrintProjectInfoEvent:
-	def __init__(self , project , editor):
+class PrintProjectEvent(CSSSEvent):
+	def __init__(self , project):
+		super(PrintProjectEvent , self).__init__(False , True)
 		self.project = project
-		self.editor = editor
 
 	def _do(self):
-		animationIterator = self.project.animations()
-		while animationIterator.hasNext():
-			print(animationIterator.next())
-		
-		visualLayerIterator = self.project.visualLayers()
-		while visualLayerIterator.hasNext():
-			print(visualLayerIterator.next())
+		animations = self.project.animations()
+		while animations.hasNext():
+			print("Animation: " + animations.next().name())
 
-		nonvisualLayerIterator = self.project.nonvisualLayers()
-		while nonvisualLayerIterator.hasNext():
-			print(nonvisualLayerIterator.next())
+		layers = self.project.visualLayers()
+		while layers.hasNext():
+			print("Visual layer: " + layers.next().name())
+
+		artboards = self.project.allArtboards()
+		while artboards.hasNext():
+			artboard = artboards.next()
+			print("Artboard: %s, %d x %d" % (artboard.name() , artboard.width() , artboard.height()))
+
+	def undo(self):
+		pass

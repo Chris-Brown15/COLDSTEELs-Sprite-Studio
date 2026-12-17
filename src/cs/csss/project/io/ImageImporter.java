@@ -65,11 +65,25 @@ public class ImageImporter implements SCShutDown {
 	 * @param channels channels of the project
 	 */
 	public ImageImporter(String filepath , int channels) {
-	
-		if(filepath.endsWith(".bmp")) source = new BMP(filepath , channels);
-		else if (filepath.endsWith(".jpg")) source = new JPG(filepath , channels);
-		else if (filepath.endsWith(".png")) source = new SCPNG(filepath , channels);
-	
+
+		//stb gives the top row first but artboards start at the bottom row, so every format loads flipped. The setting is global, so
+		//it's put back afterwards; this also undoes BMP's static initializer, which turns it on for good
+		boolean flipping = SCGraphic.getFlipVerticallyOnLoad();
+		SCGraphic.setFlipVerticallyOnLoad(true);
+		try {
+
+			if(filepath.endsWith(".bmp")) source = new BMP(filepath , channels);
+			else if (filepath.endsWith(".jpg")) source = new JPG(filepath , channels);
+			else if (filepath.endsWith(".png")) source = new SCPNG(filepath , channels);
+			//the image classes only accept these extensions, in lower case
+			else throw new IllegalArgumentException(filepath + " doesn't end in .png, .jpg or .bmp.");
+
+		} finally {
+
+			SCGraphic.setFlipVerticallyOnLoad(flipping);
+
+		}
+
 		Objects.requireNonNull(source.data());
 		
 	}

@@ -5,7 +5,7 @@ package cs.csss.editor.event;
 
 import java.util.Objects;
 
-import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.project.Artboard;
 
 /**
@@ -14,7 +14,7 @@ import cs.csss.project.Artboard;
 public class ReorderControlPointEvent extends CSSSEvent {
 
 	private final Artboard artboard;
-	private final BezierLine line;
+	private final PointLine line;
 	private final int originalIndex , moveToIndex;
 	
 	/**
@@ -27,7 +27,7 @@ public class ReorderControlPointEvent extends CSSSEvent {
 	 * @throws NullPointerException if {@code artboard} or {@code line} is <code>null</code>.
 	 * @throws IndexOutOfBoundsException if either {@code originalIndex} or {@code moveToIndex} is out of bounds as a control point index.
 	 */
-	public ReorderControlPointEvent(Artboard artboard , BezierLine line , int originalIndex , int moveToIndex) {
+	public ReorderControlPointEvent(Artboard artboard , PointLine line , int originalIndex , int moveToIndex) {
 
 		super(true , false);
 		this.artboard = Objects.requireNonNull(artboard);

@@ -4,6 +4,7 @@ import cs.csss.annotation.RenderThreadOnly;
 import cs.csss.engine.ColorPixel;
 import cs.csss.project.Artboard;
 import cs.csss.project.CSSSProject;
+import cs.csss.project.PaletteArtboard;
 
 /**
  * Overwrites a palette pixel to a new value. Every index pixel that pointed to that value will display a different color after this.
@@ -71,7 +72,9 @@ import cs.csss.project.CSSSProject;
 
 	private void refreshBlends() {
 
-		if(project != null) project.refreshArtboardsAfterPaletteEdit(artboard.activeLayer().palette());
+		//the palette editor's colors are copied into the real palette when its artboard refreshes
+		if(artboard instanceof PaletteArtboard) artboard.refreshImage();
+		else if(project != null) project.refreshArtboardsAfterPaletteEdit(artboard.activeLayer().palette());
 		else if(artboard.isActiveLayerVisual()) artboard.refreshImage();
 
 	}

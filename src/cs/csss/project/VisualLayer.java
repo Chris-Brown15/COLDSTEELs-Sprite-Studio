@@ -52,31 +52,21 @@ public class VisualLayer extends Layer {
 		//the compositor skips hidden layers, so the flag must change before refreshing
 		hiding = false;
 		artboard.refreshLayer(this);
-		resetLines(artboard);
+		showObjects(artboard);
 
 	}
 
 	@RenderThreadOnly @Override public void hide(Artboard artboard) {
 
-		//lines are drawn into the layer while it is visible, so take them out first
-		forEachLine(line -> line.putModsInArtboard(artboard , this));
+		//shapes and lines are drawn into the layer while it is visible, so take them out first
+		withdrawObjects(artboard);
 
 		hiding = true;
 		artboard.refreshLayer(this);
 
 	}
 
-	/**
-	 * Redraws this layer's lines into {@code artboard}.
-	 *
-	 * @param artboard the artboard owning this layer
-	 */
-	@RenderThreadOnly void resetLines(Artboard artboard) {
 
-		forEachLine(line -> line.reset(artboard , this));
-
-	}
-	
 	@Override public int pixelSizeBytes() {
 		
 		return channels;

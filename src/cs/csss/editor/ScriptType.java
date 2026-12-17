@@ -23,11 +23,9 @@ public enum ScriptType {
 	
 	ARTBOARD("artboards") ,
 	PROJECT("projects") ,
-	SIMPLE("simple brushes"),
-	MODIFYING("modifying brushes"),		
-	SELECTING("selecting brushes") ,
-	EXPORTER("exporters") ,
-	PALETTE("palettes")
+	//simple and modifying brushes are one type: a script returns a CSSSModifyingBrush when it wants a radius
+	BRUSH("brushes") ,
+	EXPORTER("exporters")
 	;
 
 	/**
@@ -48,6 +46,20 @@ public enum ScriptType {
 		
 	}
 	
+	/**
+	 * Returns the type whose {@link #asTagName()} equals {@code tagName}.
+	 *
+	 * @param tagName a Steam Workshop tag
+	 * @return The type, or {@code null} if no type has that tag, such as for the tags of retired types.
+	 */
+	public static ScriptType fromTagName(String tagName) {
+
+		if(tagName == null) return null;
+		for(ScriptType x : values()) if(x.asTagName().equals(tagName)) return x;
+		return null;
+
+	}
+
 	/**
 	 * Name of the script folder associated with this script type.
 	 */

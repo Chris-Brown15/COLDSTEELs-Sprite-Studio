@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STEEL's Sprites Viewer</title>
+<style>
+	:root { color-scheme: light dark; --bg: #f4f4f2; --fg: #1d1d1f; --muted: #6b6b70; --panel: #ffffff; --line: #d9d9d6; --accent: #2f6fdb; }
+	@media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececee; --muted: #9a9aa0; --panel: #222225; --line: #36363a; --accent: #6b9cf0; } }
+	body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+	main { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+	h1 { font-size: 20px; margin: 0 0 4px; }
+	p { margin: 0 0 16px; color: var(--muted); }
+	.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+	.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+	label { display: inline-flex; gap: 6px; align-items: center; }
+	button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+	#stage { display: flex; justify-content: center; align-items: center; min-height: 200px;
+		background: repeating-conic-gradient(#8884 0 25%, transparent 0 50%) 0 0 / 16px 16px; border-radius: 6px; overflow: auto; }
+	canvas { image-rendering: pixelated; }
+	#info { font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; margin-top: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+	<h1>STEEL's Sprites Viewer</h1>
+	<p>Plays a .ctsa animation from Sprite Studio over the image exported with it. Choose both files, or drop them on the page. See <a href="embed.html">embed.html</a> for putting animations on your own pages.</p>
+
+	<div class="panel row">
+		<label>Image <input type="file" id="image-file" accept="image/*"></label>
+		<label>Animation <input type="file" id="ctsa-file" accept=".ctsa"></label>
+	</div>
+
+	<div class="panel">
+		<div class="row">
+			<button id="play">Pause</button>
+			<button id="step">Step</button>
+			<label>Scale <input type="range" id="scale" min="1" max="16" value="4"></label>
+			<label><input type="checkbox" id="sheet"> Show the whole image</label>
+			<label title="Milliseconds for frames that last 0 ms, Sprite Studio's default">Frames of no length last <input type="number" id="fallback" min="0" step="10" value="100" style="width: 5em"> ms</label>
+		</div>
+		<div id="stage" style="margin-top: 12px"><canvas id="canvas"></canvas></div>
+		<div id="info"></div>
+	</div>
+</main>
+
+<script type="module">
+	import { readCTSA , CSAnimation , loadImage , loadAnimation } from "../src/index.js";
+
+	const canvas = document.getElementById("canvas");
+	const context = canvas.getContext("2d");
+	const info = document.getElementById("info");
+	const scaleInput = document.getElementById("scale");
+	const sheetInput = document.getElementById("sheet");
+	const playButton = document.getElementById("play");
+	const fallbackInput = document.getElementById("fallback");
+	fallbackInput.addEventListener("input" , () => { if(animation) animation.fallbackFrameTime = Number(fallbackInput.value) || 0; });
+
+	let image = null , animation = null , playing = true , imageFile = null , ctsaFile = null;
+
+	//starts with the axe spin from data/projects/Axe Spin 3.ctsp, exported by Sprite Studio: eight 75x75 frames of 62.8 ms each
+	try {
+
+		image = await loadImage("axe-spin/Axe Spin 3.png");
+		animation = await loadAnimation("axe-spin/Axe Spin 2.ctsa" , image , { fallbackFrameTime: Number(fallbackInput.value) || 0 });
+
+	} catch(error) {
+
+		info.textContent = "Choose an image and an animation to begin.";
+
+	}
+
+	async function loadChosen() {
+
+		if(!imageFile || !ctsaFile) return;
+
+		try {
+
+			const loaded = await loadImage(URL.createObjectURL(imageFile));
+			const file = readCTSA(await ctsaFile.arrayBuffer());
+			image = loaded;
+			animation = new CSAnimation(file , loaded.width , loaded.height , { fallbackFrameTime: Number(fallbackInput.value) || 0 });
+
+		} catch(error) {
+
+			info.textContent = `Could not open those files: ${error.message}`;
+			animation = null;
+
+		}
+
+	}
+
+	document.getElementById("image-file").addEventListener("change" , event => { imageFile = event.target.files[0]; loadChosen(); });
+	document.getElementById("ctsa-file").addEventListener("change" , event => { ctsaFile = event.target.files[0]; loadChosen(); });
+
+	document.addEventListener("dragover" , event => event.preventDefault());
+	document.addEventListener("drop" , event => {
+
+		event.preventDefault();
+		for(const file of event.dataTransfer.files) {
+
+			if(file.name.toLowerCase().endsWith(".ctsa")) ctsaFile = file;
+			else if(file.type.startsWith("image/")) imageFile = file;
+
+		}
+
+		loadChosen();
+
+	});
+
+	playButton.addEventListener("click" , () => {
+
+		playing = !playing;
+		playButton.textContent = playing ? "Pause" : "Play";
+
+	});
+
+	//shows the next frame now, then times it from here
+	document.getElementById("step").addEventListener("click" , () => {
+
+		if(animation && animation.frames.length > 0) animation.goTo((animation.currentFrame + 1) % animation.frames.length);
+
+	});
+
+	function describe() {
+
+		const frame = animation.current();
+		const rect = animation.sourceRect();
+		const lengths = animation.frames.map(x => x.swapType === 0 ? `${Math.round(x.time * 10) / 10} ms` : `${x.updates} updates`).join(" , ");
+		const zero = animation.frames.some(x => (x.swapType === 0 ? x.time : x.updates) <= 0);
+
+		return [
+			`${animation.name}: frame ${animation.currentFrame + 1} of ${animation.frames.length}` ,
+			`frame size ${animation.frameWidth} x ${animation.frameHeight} , image ${animation.imageWidth} x ${animation.imageHeight}` ,
+			rect ? `source rectangle x ${rect.x} , y ${rect.y}` : "no frames" ,
+			`frame lengths: ${lengths}` ,
+			zero ? `Some frames last 0 ms or 0 updates, Sprite Studio's default, so they're shown for ${animation.fallbackFrameTime ? `${animation.fallbackFrameTime} ms` : "a single update"}. Set custom times in Sprite Studio's animation panel, or the fallbackFrameTime option or fallback-frame-time attribute on your site.` : ""
+		].join("\n");
+
+	}
+
+	function frame() {
+
+		requestAnimationFrame(frame);
+		if(!animation || !image) return;
+
+		if(playing) animation.update();
+
+		const scale = Number(scaleInput.value);
+		const rect = animation.sourceRect();
+
+		if(sheetInput.checked || !rect) {
+
+			//the whole image, with the current frame outlined
+			canvas.width = image.width * scale;
+			canvas.height = image.height * scale;
+			context.imageSmoothingEnabled = false;
+			context.drawImage(image , 0 , 0 , canvas.width , canvas.height);
+			if(rect) {
+
+				context.strokeStyle = "#ff3b30";
+				context.lineWidth = 2;
+				context.strokeRect(rect.x * scale + 1 , rect.y * scale + 1 , rect.width * scale - 2 , rect.height * scale - 2);
+
+			}
+
+		} else {
+
+			canvas.width = animation.frameWidth * scale;
+			canvas.height = animation.frameHeight * scale;
+			context.imageSmoothingEnabled = false;
+			animation.draw(context , image , 0 , 0 , canvas.width , canvas.height);
+
+		}
+
+		info.textContent = describe();
+
+	}
+
+	requestAnimationFrame(frame);
+</script>
+</body>
+</html>

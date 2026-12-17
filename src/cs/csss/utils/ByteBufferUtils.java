@@ -26,8 +26,8 @@ public final class ByteBufferUtils {
 	 * 	parameter is 2.
 	 * </p>
 	 * 
-	 * @param source — source {@code ByteBuffer}, assumed to be formatted as RGBA  
-	 * @param newDesiredChannels — the number of channels the resulting buffer should contain
+	 * @param source â€” source {@code ByteBuffer}, assumed to be formatted as RGBA  
+	 * @param newDesiredChannels â€” the number of channels the resulting buffer should contain
 	 * @return New buffer containing correctly formatted pixel data.
 	 */
 	public static ByteBuffer reformatBufferRedAlpha(ByteBuffer source , int newDesiredChannels) {
@@ -58,8 +58,8 @@ public final class ByteBufferUtils {
 	 * 	parameter is 2.
 	 * </p>
 	 * 
-	 * @param source — source {@code ByteBuffer}, assumed to be formatted as RGBA  
-	 * @param newDesiredChannels — the number of channels the resulting buffer should contain
+	 * @param source â€” source {@code ByteBuffer}, assumed to be formatted as RGBA  
+	 * @param newDesiredChannels â€” the number of channels the resulting buffer should contain
 	 * @return New buffer containing correctly formatted pixel data.
 	 */
 	public static ByteBuffer reformatBufferRedGreen(ByteBuffer source,  int newDesiredChannels) {
@@ -109,9 +109,9 @@ public final class ByteBufferUtils {
 	/**
 	 * Creates and returns a region of index pixels.
 	 * 
-	 * @param contents — source buffer
-	 * @param width — width of the region
-	 * @param height — height of the region
+	 * @param contents â€” source buffer
+	 * @param width â€” width of the region
+	 * @param height â€” height of the region
 	 * @return 2D array of index pixels
 	 */
 	public static IndexPixel[][] bufferToIndices(ByteBuffer contents , int width , int height) {
@@ -127,10 +127,10 @@ public final class ByteBufferUtils {
 	 * Creates and returns a region of index pixels from the given buffer. Bytes read from the buffer will be tested by the {@code dropif} 
 	 * predicate, and if the test returns true, the values are not written into the array, so {@code null} is left there instead.
 	 * 
-	 * @param contents — buffer to read from
-	 * @param width — width of the region to read
-	 * @param height — height of the region to read
-	 * @param dropIf — test for if a pixel in the buffer should be ignored and not put in the resulting container
+	 * @param contents â€” buffer to read from
+	 * @param width â€” width of the region to read
+	 * @param height â€” height of the region to read
+	 * @param dropIf â€” test for if a pixel in the buffer should be ignored and not put in the resulting container
 	 * @return 2D array of index pixels created from {@code source}.
 	 */
 	public static IndexPixel[][] bufferToIndices(ByteBuffer contents , int width , int height , BiBytePredicate dropIf) {
@@ -158,11 +158,11 @@ public final class ByteBufferUtils {
 	 * by left x + width and bottom y + height are in bounds for the given artboard. The advance x and advance y values represent offsets from the 
 	 * bottom left coordinate to begin indexing from in a 2D array of pixels.
 	 * 
-	 * @param artboard — some artboard
-	 * @param leftX — a left x coordinate
-	 * @param bottomY — a bottom y coordinate
-	 * @param width — width of the region
-	 * @param height — height of the region
+	 * @param artboard â€” some artboard
+	 * @param leftX â€” a left x coordinate
+	 * @param bottomY â€” a bottom y coordinate
+	 * @param width â€” width of the region
+	 * @param height â€” height of the region
 	 * @return Container for the corrected bottom left coordinate and dimensions.
 	 * @see CorrectedResult
 	 */

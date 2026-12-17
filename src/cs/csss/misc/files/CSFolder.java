@@ -118,14 +118,11 @@ public final class CSFolder {
 	 * </p>
 	 * 
 	 * @param name name of a file to add to this directory
-	 * @param fileContents file composition object modeling the contents of this file
 	 * @return CSFile object added to this directory.
-	 * @throws IOException if creating a the file throws an IO execption.
 	 */
-	public CSFile createFile(String name , FileComposition fileContents) {
-		
-		CSFile file = new CSFile(this , name , fileContents);
-		file.write();		
+	public CSFile createFile(String name) {
+
+		CSFile file = new CSFile(this , name);
 		files.put(name , file);
 		
 		return file;
@@ -196,51 +193,7 @@ public final class CSFolder {
 		}
 		
 	}
-	
-	
-	/**
-	 * Bulk creates files whose compositions are modeled by the single {@code FileComposition} composition and whose names are 
-	 * {@code names}. 
-	 * 
-	 * <p>
-	 * 	The created files are returned as an array and they are ordered according to the order of names passed to this method.
-	 * </p>
-	 * 
-	 * @param composition file composition each file will share
-	 * @param names names of files
-	 * @return Array containing the created files.
-	 */
-	public CSFile[] createFiles(FileComposition composition , String...names) {
-		
-		CSFile[] files = new CSFile[names.length];		
-		for(int i = 0 ; i < names.length ; i++) files[i] = createFile(names[i] , composition);		
-		return files;
-		
-	}
-	
-	/**
-	 * Bulk creates files whose names and compositions are modeled by the provided arrays.
-	 * 
-	 * <p>
-	 * 	The create files are returned as an array. The files within the array are made by selecting the name and composition of the 
-	 *	corresponding arrays at the same index and creating a file from them.  
-	 * </p>
-	 * 
-	 * @param names array of names for files
-	 * @param compositions file compositions for files
-	 * @return Array containing files created from the given arrays.
-	 */
-	public CSFile[] createFiles(String[] names , FileComposition[] compositions) {
-		
-		assert names.length == compositions.length : "Inequal number of elements for file name array and file composition array.";
 
-		CSFile[] files = new CSFile[names.length];		
-		for(int i = 0 ; i < names.length ; i++) files[i] = createFile(names[i] , compositions[i]);
-					
-		return files;
-		
-	}
-	
 	/**
 	 * <b>
 	 * 	First and foremost: <br>
@@ -410,7 +363,7 @@ public final class CSFolder {
 	 */
 	public void clear() {
 		
-		subdirectories.forEach((name , folder) -> {
+		subdirectories.forEach((_ , folder) -> {
 			
 			try {
 				

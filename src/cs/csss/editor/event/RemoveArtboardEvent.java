@@ -12,11 +12,10 @@ import java.util.Objects;
 import cs.csss.annotation.RenderThreadOnly;
 import cs.csss.project.Animation;
 import cs.csss.project.AnimationFrame;
-import cs.csss.project.AnimationSwapType;
 import cs.csss.project.Artboard;
 import cs.csss.project.CSSSProject;
+import cs.csss.project.TileUseBackup;
 import cs.csss.utils.FloatReference;
-import sc.core.utils.SCIntReferencer;
 
 /**
  * Event for removing artboards from the program. Only nonshallow copied artboards can be removed. When removed, any shallow copies are removed and 
@@ -30,7 +29,8 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 	
 	private final ArrayList<AnimationStatusBackup> statuses = new ArrayList<>();
 	private AnimationStatusBackup removedArtboardStatusBackup = null;
-	
+	private final TileUseBackup tileUse;
+
 	/**
 	 * Creates a new remove artboard event.
 	 * 
@@ -47,6 +47,7 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 		if(removeThis.isShallowCopy()) throw new IllegalArgumentException(removeThis + " is a shallow copy artboard");
 		
 		artboardIndex = project.getArtboardIndex(removeThis);
+		tileUse = project.backupTileUse(removeThis);
 	
 		List<Artboard> shallowCopies = project.shallowCopiesOf(removeThis);
 		//look for either a shallow copy or the removed artboard in each animation and create a backup for its frame
@@ -95,7 +96,9 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 			for(AnimationStatusBackup x : statuses) restore(x , artboard , false);
 			
 		} else project.addLooseArtboard(artboardIndex , artboard);
-		
+
+		project.restoreTileUse(artboard , tileUse);
+
 	}
 
 	@Override public void shutDown() {
@@ -118,13 +121,7 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 		if(frameIndex != -1) {
 			
 			AnimationFrame frame = animation.getFrame(frameIndex);
-			return new AnimationStatusBackup(
-				animation , 
-				frameIndex , 
-				frame.swapType() , 
-				frame.updatesContainer() , 
-				frame.timeContainer()
-			);
+			return new AnimationStatusBackup(animation , frameIndex , frame.timeContainer());
 			
 		}
 		
@@ -136,17 +133,13 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 
 		Animation animation = backup.animation;
 		int index = backup.frameIndex;
-		AnimationSwapType swapType = backup.swapType;
-		SCIntReferencer updatesContainer = backup.updatesContainer;
 		FloatReference timeContainer = backup.timeContainer;
 		
 		if(addLoose) project.addLooseArtboard(artboardIndex, artboard);
 
 		project.appendArtboardToAnimation(animation, artboard);
 		animation.setFramePosition(animation.numberFrames() - 1, index);
-		//set each field if nondefault
-		if(swapType != animation.defaultSwapType()) animation.setFrameSwapType(index, swapType);
-		if(updatesContainer != animation.defaultUpdateAmount()) animation.setFrameUpdates(index, updatesContainer);
+		//a frame with its own time gets it back
 		if(timeContainer != animation.defaultSwapTime()) animation.setFrameTime(index, timeContainer);
 		
 		project.arrangeArtboards();
@@ -154,12 +147,6 @@ public class RemoveArtboardEvent extends CSSSMemoryEvent {
 	}
 		
 	//used to remember data about the animation frames the removed artboard was in 
-	private record AnimationStatusBackup(
-		Animation animation , 
-		int frameIndex , 
-		AnimationSwapType swapType , 
-		SCIntReferencer updatesContainer , 
-		FloatReference timeContainer
-	) {}
+	private record AnimationStatusBackup(Animation animation , int frameIndex , FloatReference timeContainer) {}
 
 }

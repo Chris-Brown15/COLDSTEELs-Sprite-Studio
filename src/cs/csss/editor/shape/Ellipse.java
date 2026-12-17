@@ -1,312 +1,163 @@
 package cs.csss.editor.shape;
 
-import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
-import cs.csss.misc.utils.FlexableGraphic;
-import cs.csss.project.Artboard;
 
 /**
- * Ellipse shape type. 
+ * Class for creating elliptical shapes. The ellipse is the largest that fits its box, which can be any width and height.
+ *
+ * <p>
+ * 	The border is drawn with Alois Zingl's integer ellipse algorithm ("A Rasterizing Algorithm for Drawing Curves", 2012), which steps
+ * 	around the ellipse one pixel at a time, so it never has gaps and needs no number of steps. The inside is filled across each row
+ * 	between the border's leftmost and rightmost pixels.
+ * </p>
  */
 public class Ellipse extends Shape {
 
+	//leftmost and rightmost border pixel of each row of the box, shared since drawing happens on the render thread only
+	private static int[] rowLeft = new int[64] , rowRight = new int[64];
+
 	/**
-	 * Default number of iterations an ellipse will take to create itself.
+	 * Creates a new ellipse.
+	 *
+	 * @param leftX left x index of the ellipse's box
+	 * @param bottomY bottom y index of the ellipse's box
+	 * @param width width of the box
+	 * @param height height of the box
+	 * @param borderColor color of the border
+	 * @param fillColor color of the inside
+	 * @param channelsPerPixel channels per pixel of the layer the ellipse is in
+	 * @param fill whether the inside is filled
+	 * @param formatColors whether to reformat the colors for this shape's channels
 	 */
-	public static final float DEFAULT_ITERATIONS = 90f;
-	
-	private int xRadius , yRadius;
-	
-	private float iterations = DEFAULT_ITERATIONS;
-	
-	/**
-	 * Creates an ellipse from the given parameters.
-	 * 
-	 * @param x x midpoint for the ellipse
-	 * @param y y midpoint for the ellipse
-	 * @param radiusX horizontal radius for the ellipse
-	 * @param radiusY vertical radius for the ellipse
-	 * @param initialColor color for the ellipse's border and fill
-	 * @param channelsPerPixel number of channels per pixel the owning project has
-	 * @param fill whether to initially fill the ellipse
-	 * @param formatColors whether to reformat {@code borderColor} and {@code fillColor} according to the semantics of 
-	 * 					   {@link Shape#formatColor(ColorPixel, ChannelBuffer, int)}
-	 */
-	@RenderThreadOnly public Ellipse(
-		float x, 
-		float y , 
-		int radiusX , 
-		int radiusY , 
-		ColorPixel initialColor , 
-		int channelsPerPixel , 
-		boolean fill, 
+	public Ellipse(
+		int leftX ,
+		int bottomY ,
+		int width ,
+		int height ,
+		ColorPixel borderColor ,
+		ColorPixel fillColor ,
+		int channelsPerPixel ,
+		boolean fill ,
 		boolean formatColors
 	) {
 
-		this(x , y , radiusX , radiusY , initialColor , initialColor , channelsPerPixel , fill, formatColors);
-		
-	}
-	
-	/**
-	 * Creates an ellipse from the given parameters with the fill color set independently of the border color.
-	 * 
-	 * @param x x midpoint for the ellipse
-	 * @param y y midpoint for the ellipse
-	 * @param radiusX horizontal radius for the ellipse
-	 * @param radiusY vertical radius for the ellipse
-	 * @param borderColor color for the ellipse's border 
-	 * @param fillColor color for the ellipse's fill
-	 * @param channelsPerPixel number of channels per pixel the owning project has
-	 * @param fill whether to initially fill the ellipse
-	 * @param formatColors whether to reformat {@code borderColor} and {@code fillColor} according to the semantics of 
-	 * 					   {@link Shape#formatColor(ColorPixel, ChannelBuffer, int)}
-	 */
-	@RenderThreadOnly public Ellipse(
-		float x , 
-		float y , 
-		int radiusX , 
-		int radiusY , 
-		ColorPixel borderColor , 
-		ColorPixel fillColor , 
-		int channelsPerPixel , 
-		boolean fill, 
-		boolean formatColors
-	) {
-		
-		super(borderColor , fillColor , channelsPerPixel, formatColors);
+		super(leftX , bottomY , width , height , borderColor , fillColor , channelsPerPixel , fill , formatColors);
 
-		this.xRadius = radiusX;
-		this.yRadius = radiusY;
-			
-		this.fill = fill;
-
-		int xDiameter = 2 * xRadius;
-		int yDiameter = 2 * yRadius;
-		
-		initializeRendererData((int)x, (int)y, xDiameter << 1 , yDiameter << 1);
-		
-		reset();
-		
 	}
 
-	@RenderThreadOnly @Override public void reset() {
+	@RenderThreadOnly @Override protected void plotShape() {
 
-		int xDiameter = 2 * xRadius;
-		int yDiameter = 2 * yRadius;
-		
-		int imageWidth = xDiameter << 1;
-		int imageHeight = yDiameter << 1;
-		
-		byte z = (byte)0;
-		FlexableGraphic graphic = new FlexableGraphic(imageWidth , imageHeight , channelsPerPixel , new ChannelBuffer(z , z , z  , z));
-		
-		ByteBuffer image = graphic.data();
-		
-		int midpoint = (yDiameter * imageWidth * channelsPerPixel) + (xDiameter * channelsPerPixel);
+		if(rowLeft.length < height) {
 
-		/*
-		 * Write the ellipse to the image
-		 * 
-		 * We use formula for getting position of a point on the elipse given angle and radii. We draw the outine of the shape and then fill in the 
-		 * inside rows. We only iterate over one quadrant and reflect our drawing horizontally and vertically.
-		 * 
-		 */
-		
-		//iterate and fill in ellipse
-		//increase and decrease the addend to get more pixels
-		float addend = DEFAULT_ITERATIONS / iterations;
-		for(float i = 0f ; i < 90.0f ; i += addend) {
-			
-			double radians = Math.toRadians(i);
-			int xCoord = (int) (xRadius * Math.cos(radians));
-			int yCoord = (int) (yRadius * Math.sin(radians));
+			rowLeft = new int[height * 2];
+			rowRight = new int[height * 2];
 
-			int yOffset = yCoord * imageWidth * channelsPerPixel;
-			int xOffset = xCoord * channelsPerPixel;
-			
-			int rightOffset = midpoint + yOffset + xOffset;
-			int leftOffset = midpoint + yOffset - xOffset;
-			
-			putColor(image , rightOffset , borderColor); 
-			putColor(image , leftOffset , borderColor);
-			
-			if(fill) {
-				
-				//fill in row
-				leftOffset += channelsPerPixel;
-				while(leftOffset < rightOffset) {
-					
-					putColor(image , leftOffset , fillColor);
-					leftOffset += channelsPerPixel;
-					
-				}
-			
-			}
-			
-			rightOffset = midpoint - yOffset + xOffset;
-			leftOffset = midpoint - yOffset - xOffset;
-
-			putColor(image , rightOffset , borderColor); 
-			putColor(image , leftOffset , borderColor);
-			
-			if(fill) {
-				
-				//fill in lower row
-				leftOffset += channelsPerPixel;
-				while(leftOffset < rightOffset) {
-
-					putColor(image , leftOffset , fillColor);
-					leftOffset += channelsPerPixel;
-					
-				}
-			
-			}
-						
 		}
-		
-		defaultReset(graphic, imageWidth, imageHeight);
-				
+
+		Arrays.fill(rowLeft , 0 , height , Integer.MAX_VALUE);
+		Arrays.fill(rowRight , 0 , height , Integer.MIN_VALUE);
+
+		long a = width - 1 , b = height - 1 , b1 = b & 1;
+		double dx = 4 * (1.0 - a) * b * b , dy = 4 * (b1 + 1) * a * a;
+		double error = dx + dy + b1 * a * a;
+		double a8 = 8.0 * a * a , b8 = 8.0 * b * b;
+
+		int x0 = leftX , x1 = leftX + width - 1;
+		int y0 = bottomY + (int) ((b + 1) / 2) , y1 = y0 - (int) b1;
+
+		do {
+
+			edge(x1 , y0);
+			edge(x0 , y0);
+			edge(x0 , y1);
+			edge(x1 , y1);
+			double doubled = 2 * error;
+			if(doubled <= dy) {
+
+				y0++;
+				y1--;
+				error += dy += a8;
+
+			}
+
+			if(doubled >= dx || 2 * error > dy) {
+
+				x0++;
+				x1--;
+				error += dx += b8;
+
+			}
+
+		} while(x0 <= x1);
+
+		//flat ellipses stop early, so their tips are finished here
+		while(y0 - y1 <= b) {
+
+			edge(x0 - 1 , y0);
+			edge(x1 + 1 , y0++);
+			edge(x0 - 1 , y1);
+			edge(x1 + 1 , y1--);
+
+		}
+
+		for(int row = 0 ; row < height ; row++) {
+
+			int y = bottomY + row;
+			for(int x = rowLeft[row] + 1 ; x < rowRight[row] ; x++) inside(x , y);
+
+		}
+
 	}
 
- 	@Override public void rasterize(Artboard target) {
+	//draws a border pixel and widens its row's span
+	private void edge(int x , int y) {
 
- 		defaultRasterize(target, textureWidth, textureHeight);
- 		 		
- 	}
+		int row = y - bottomY;
+		if(row < 0 || row >= height) return;
+
+		border(x , y);
+		if(x < rowLeft[row]) rowLeft[row] = x;
+		if(x > rowRight[row]) rowRight[row] = x;
+
+	}
+
+	/**
+	 * Returns half the width of this ellipse's box, rounded down.
+	 *
+	 * @return Horizontal radius.
+	 */
+	public int xRadius() {
+
+		return width / 2;
+
+	}
+
+	/**
+	 * Returns half the height of this ellipse's box, rounded down.
+	 *
+	 * @return Vertical radius.
+	 */
+	public int yRadius() {
+
+		return height / 2;
+
+	}
 
 	@SuppressWarnings("unchecked") @Override public Ellipse copy() {
 
-		Ellipse newEllipse = new Ellipse(midX() , midY() , xRadius , yRadius , borderColor , channelsPerPixel , fill, false);
-		newEllipse.fillColor(fillColor);
-		newEllipse.borderColor(borderColor);
-		newEllipse.iterations = this.iterations;
-		return newEllipse;
-		
-	}
-	
-	/**
-	 * Returns the current x radius.
-	 * 
-	 * @return Current x radius.
-	 */
-	public int xRadius() {
-		
-		return xRadius; 
-	
-	}
-	
-	/**
-	 * Sets the new x radius for this ellipse, but does not {@link #reset()} it.
-	 * 
-	 * @param newXRadius new x radius for this ellipse
-	 * @return {@code this}.
-	 */
-	public Ellipse xRadius(int newXRadius) {
-		
-		assert newXRadius > 0 : "New X Radius is not positive";
-		
-		this.xRadius = newXRadius;
-		return this;
-		
-	}
-	
-	/**
-	 * Sets the new y radius for this ellipse, but does not {@link #reset()} it.
-	 * 
-	 * @param newYRadius new y radius for this ellipse
-	 * @return {@code this}.
-	 */
-	public Ellipse yRadius(int newYRadius) {
-		
-		assert newYRadius > 0 : "New X Radius is not positive";
-		
-		this.yRadius = newYRadius;
-		return this;
-		
+		Ellipse copy = new Ellipse(leftX , bottomY , width , height , borderColor , fillColor , channelsPerPixel , fill , false);
+		copyInto(copy);
+		return copy;
+
 	}
 
-	/**
-	 * Returns the current y radius.
-	 * 
-	 * @return Current y radius.
-	 */
-	public int yRadius() {
-		
-		return yRadius; 
-	
-	}
-	
-	/**
-	 * Sets the number of iterations. This value can be used to fill holes in large ellipses.
-	 * 
-	 * @param iterations new number of iterations; defaults to 90.
-	 */
-	public void iterations(float iterations) {
-		
-		if(iterations <= 0) iterations = DEFAULT_ITERATIONS;
-		this.iterations = iterations;
-		
-	}
-
-	/**
-	 * Returns the number of iterations this ellipse does when it's being created.
-	 * 
-	 * @return Number of iterations for this ellipse.
-	 */
-	public float iterations() {
-		
-		return iterations;
-		
-	}
-		
-	private void putColor(ByteBuffer destination , int offset , ColorPixel color) { 
-	
-		for(int i = 0 ; i < channelsPerPixel ; i++) destination.put(offset + i , color.i(i));
-		
-	}
-
-	@Override public void dimensions(int width, int height) {
-
-		shapeWidth(width);
-		shapeHeight(height);
-		
-	}
-
-	@Override public Shape shapeWidth(int width) {
-
-		assert width > 0;
-		xRadius = Math.max(width >> 1, 1);
-		return this;
-		
-	}
-
-	@Override public Shape shapeHeight(int height) {
-
-		assert height > 0;
-		yRadius = Math.max(height >> 1, 1);
-		return this;
-		
-	}
-	
-	@Override public int shapeWidth() {
-		
-		return xRadius << 1;
-		
-	}
-	
-	@Override public int shapeHeight() {
-		
-		return yRadius << 1;
-		
-	}
-	
 	@Override public String toString() {
-		
-		return String.format("Ellipse at %f, %f)", midX() , midY());
-				
+
+		return String.format("Ellipse %d x %d at (%d, %d)" , width , height , leftX , bottomY);
+
 	}
 
 }

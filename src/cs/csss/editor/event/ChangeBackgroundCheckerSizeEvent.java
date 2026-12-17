@@ -22,9 +22,9 @@ import cs.csss.project.CSSSProject;
 	/**
 	 * Creates a new event for setting the size of the checkered backgrounds of artboards.
 	 * 
-	 * @param project — the project
-	 * @param newBackgroundWidth — the new width of checkers
-	 * @param newBackgroundHeight — the new height of checkers 
+	 * @param project â€” the project
+	 * @param newBackgroundWidth â€” the new width of checkers
+	 * @param newBackgroundHeight â€” the new height of checkers 
 	 */
 	public ChangeBackgroundCheckerSizeEvent(CSSSProject project , int newBackgroundWidth , int newBackgroundHeight) {
 		

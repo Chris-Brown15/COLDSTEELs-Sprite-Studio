@@ -17,11 +17,11 @@ import cs.csss.project.LayerPixel;
 	/**
 	 * Creates an erase pixels event.
 	 * 
-	 * @param artboard — the artboard to remove from
-	 * @param xIndex — left x coordinate of the region to erase from
-	 * @param yIndex — bottom y coordinate of the region to erase from 
-	 * @param width — width of the region to erase from
-	 * @param height — height of the region to erase from
+	 * @param artboard â€” the artboard to remove from
+	 * @param xIndex â€” left x coordinate of the region to erase from
+	 * @param yIndex â€” bottom y coordinate of the region to erase from 
+	 * @param width â€” width of the region to erase from
+	 * @param height â€” height of the region to erase from
 	 */
 	public ErasePixelsEvent(Artboard artboard , int xIndex , int yIndex , int width , int height) {
 

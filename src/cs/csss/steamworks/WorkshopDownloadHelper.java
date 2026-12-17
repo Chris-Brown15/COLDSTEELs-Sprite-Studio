@@ -32,7 +32,7 @@ public class WorkshopDownloadHelper {
 	/**
 	 * Gets an array of workshop items that are subscribed. The resulting array contains all the accessable Workshop items returned by Steam.
 	 * 
-	 * @param ugc — the UGC 
+	 * @param ugc â€” the UGC 
 	 * @return Array published file IDs for subscribed Workshop items.
 	 */
 	public static SteamPublishedFileID[] getSubscribedItems(UGC ugc) {
@@ -131,7 +131,7 @@ public class WorkshopDownloadHelper {
 				//remove old element and put new one in its place.
 				installedItemInfo.remove(i);
 				installedItemInfo.add(i, info);
-				break;
+				return;
 				
 			}
 			
@@ -158,11 +158,45 @@ public class WorkshopDownloadHelper {
 		
 	}
 	
+	/**
+	 * Returns the installed Workshop item whose folder holds {@code script}.
+	 *
+	 * @param script a script file
+	 * @return The item, or {@code null} if {@code script} isn't in an installed item's folder, such as a local script.
+	 */
+	public static WorkshopItemIDAndInfo itemFor(File script) {
+
+		File parent = script.getAbsoluteFile().getParentFile();
+		if(parent == null) return null;
+
+		synchronized(installedItemInfo) {
+
+			for(WorkshopItemIDAndInfo x : installedItemInfo) if(x.folder() != null && new File(x.folder()).getAbsoluteFile().equals(parent)) {
+
+				return x;
+
+			}
+
+		}
+
+		return null;
+
+	}
+
+	/*
+	 * Throws FileNotFoundException, which callers catch with the other IOExceptions, when the item has no folder or no item meta file, such
+	 * as an item uploaded by an old Sprite Studio or a download that isn't complete.
+	 */
 	private static String[] tagsForInstallInfo(ItemInstallInfo item) throws FileNotFoundException, IOException {
-		
-		File metaFile = new File(item.getFolder()).listFiles((directory , name) -> name.endsWith(WorkshopItemData.itemFileExtension))[0];
-		return WorkshopItemData.loadItemMeta(metaFile.getAbsolutePath());
-		
+
+		String folder = item.getFolder();
+		if(folder == null) throw new FileNotFoundException("The Workshop item has no install folder.");
+
+		File[] metaFiles = new File(folder).listFiles((_ , name) -> name.endsWith(WorkshopItemData.itemFileExtension));
+		if(metaFiles == null || metaFiles.length == 0) throw new FileNotFoundException(folder + " holds no item meta file.");
+
+		return WorkshopItemData.loadItemMeta(metaFiles[0].getAbsolutePath());
+
 	}
 	
 	/**

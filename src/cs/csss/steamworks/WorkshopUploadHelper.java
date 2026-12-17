@@ -1,285 +1,396 @@
 /**
- * 
+ *
  */
 package cs.csss.steamworks;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.stream.Stream;
 
 import com.codedisaster.steamworks.SteamPublishedFileID;
 import com.codedisaster.steamworks.SteamRemoteStorage.PublishedFileVisibility;
+import com.codedisaster.steamworks.SteamRemoteStorage.WorkshopFileType;
+import com.codedisaster.steamworks.SteamResult;
 import com.codedisaster.steamworks.SteamUGCDetails;
 import com.codedisaster.steamworks.SteamUGCUpdateHandle;
 
-import cs.csss.editor.ScriptType;
+import cs.csss.annotation.Nullable;
 import cs.csss.engine.Engine;
+import cs.csss.engine.Logging;
 import cs.csss.misc.files.CSFolder;
-import cs.csss.misc.files.FileOperations;
-import cs.ext.steamworks.SteamLanguages;
 import cs.ext.steamworks.SteamApplicationData;
+import cs.ext.steamworks.SteamLanguages;
 import cs.ext.steamworks.UGC;
 
 /**
- * Used to track and store workshop items created by the user, update new and existing item uploads, and store information from UGC queries.  
+ * Uploads Workshop items, new and updated, and holds the last query for the items the user published.
+ * <p>
+ * 	Steam is the record of the user's items. Locally, each item has a folder {@code program/workshop/items/<ID>/}, named by its decimal
+ * 	published file ID. Its {@code content} folder is what is uploaded: a copy of the script and the item meta file, made again for every
+ * 	upload. Its {@code local.properties} file remembers the item's visibility, which Steam's queries don't return.
+ * </p>
+ * <p>
+ * 	One upload runs at a time. For a new item, {@link #beginNewItem} asks Steam to create the item; when Steam answers,
+ * 	{@link #created} or {@link #creationFailed} continues. An update is submitted at once by {@link #beginUpdate}. Either way,
+ * 	{@link #submitted} finishes it when Steam answers the submit. These run on the main thread, which also runs Steam's callbacks.
+ * </p>
  */
 public class WorkshopUploadHelper {
 
-	private static final List<SteamPublishedFileID> workshopItems = new ArrayList<>();
-	
+	private static final String
+		itemsFolderName = "items" ,
+		contentFolderName = "content" ,
+		localFileName = "local.properties" ,
+		visibilityKey = "visibility";
+
+	private static WorkshopItemData pending = null;
+	private static boolean pendingIsNew = false;
+	private static SteamUGCUpdateHandle pendingHandle = null;
+
+	private static SteamUGCDetails[] lastQueryForCreations = null;
+	private static boolean queryPending = false;
+
 	/**
-	 * Stores the results of the last query for creations by the current user. This is used for the edit item menu.
+	 * Returns whether an upload is in progress, from the request to create an item, or the submit of an update, until Steam answers.
+	 *
+	 * @return Whether an upload is in progress.
 	 */
-	private static SteamUGCDetails[] lastQueryForCreations;
-	
-	private static boolean newItemUpdateInProgress = false;
-	
-	/**
-	 * Returns whether a new item was created and is ready to be updated.
-	 * 
-	 * @return Whether a new item was created and is ready to be updated.
-	 */
-	public static boolean newItemUpdateInProgress() {
-		
-		return newItemUpdateInProgress;
-		
+	public static boolean busy() {
+
+		return pending != null;
+
 	}
-	
+
+	/**
+	 * Returns the handle of the update being submitted, for reading its progress.
+	 *
+	 * @return The handle of the update being submitted, or {@code null} if none is being submitted, such as while a new item is created.
+	 */
+	public static SteamUGCUpdateHandle uploadHandle() {
+
+		return pendingHandle;
+
+	}
+
+	/**
+	 * Starts uploading a new item by asking Steam to create it. Steam's answer calls {@link #created} or {@link #creationFailed}.
+	 *
+	 * @param ugc the Steam UGC
+	 * @param item the item's data, whose ID is ignored
+	 * @throws IllegalStateException if an upload is in progress.
+	 */
+	public static void beginNewItem(UGC ugc , WorkshopItemData item) {
+
+		if(busy()) throw new IllegalStateException("A Workshop upload is in progress.");
+		pending = item.withID(null);
+		pendingIsNew = true;
+		ugc.createItem(SteamApplicationData.steamAppID() , WorkshopFileType.Community);
+
+	}
+
+	/**
+	 * Continues a new item's upload once Steam created the item, submitting its content and details.
+	 *
+	 * @param engine the engine
+	 * @param ugc the Steam UGC
+	 * @param ID published file ID of the created item
+	 */
+	public static void created(Engine engine , UGC ugc , SteamPublishedFileID ID) {
+
+		if(pending == null || !pendingIsNew) {
+
+			Logging.syserrln("Steam created a Workshop item while no new item was being uploaded; ID " + WorkshopItemData.IDString(ID));
+			return;
+
+		}
+
+		pending = pending.withID(ID);
+		submit(engine , ugc , "Initial upload");
+
+	}
+
+	/**
+	 * Ends a new item's upload because Steam couldn't create the item. The caller tells the user why.
+	 */
+	public static void creationFailed() {
+
+		clear();
+
+	}
+
+	/**
+	 * Uploads an update of an existing item.
+	 *
+	 * @param engine the engine
+	 * @param ugc the Steam UGC
+	 * @param item the item's new data, with the ID of the item to update
+	 * @throws IllegalStateException if an upload is in progress.
+	 * @throws NullPointerException if the ID of {@code item} is {@code null}.
+	 */
+	public static void beginUpdate(Engine engine , UGC ugc , WorkshopItemData item) {
+
+		if(busy()) throw new IllegalStateException("A Workshop upload is in progress.");
+		Objects.requireNonNull(item.ID());
+		pending = item;
+		pendingIsNew = false;
+		submit(engine , ugc , item.changeNote());
+
+	}
+
+	/**
+	 * Finishes the upload in progress once Steam answered its submit, telling the user how it went. A new item whose first submit failed is
+	 * deleted, so no empty item is left on the Workshop.
+	 *
+	 * @param engine the engine
+	 * @param ugc the Steam UGC
+	 * @param ID published file ID of the submitted item
+	 * @param result Steam's result
+	 */
+	public static void submitted(Engine engine , UGC ugc , SteamPublishedFileID ID , SteamResult result) {
+
+		boolean ours = pending != null && ID.equals(pending.ID());
+
+		if(result == SteamResult.OK) {
+
+			if(ours) try {
+
+				writeLocalRecord(pending);
+
+			} catch(IOException e) {
+
+				//only the visibility shown by the update menu is lost, so the upload still succeeded
+				e.printStackTrace();
+
+			}
+
+			engine.newNotificationBox("Upload Successful" , "Your item was uploaded or updated successfully.");
+
+		} else if(ours && pendingIsNew) {
+
+			ugc.deleteItem(ID);
+			engine.newNotificationBox(
+				"Upload Failed" ,
+				"Steam returned " + result.name() + ". The new item was removed from the Workshop, so you can try again."
+			);
+
+		} else engine.newNotificationBox("Upload Failed" , "Steam returned " + result.name() + ". The item was not changed.");
+
+		if(ours) clear();
+
+	}
+
+	/**
+	 * Marks the query for the user's items as sent, forgetting the results of the last one.
+	 */
+	public static void queryStarted() {
+
+		queryPending = true;
+		lastQueryForCreations = null;
+
+	}
+
 	/**
 	 * Accepts and stores the results of the last query for items created by the current user.
-	 * 
-	 * @param lastQueryForCreationsResults � results of the last query for created UGC by the current user
+	 *
+	 * @param results results of the last query for the user's items, or {@code null} if it failed
 	 */
-	public static void acceptLastQueryForUGC(SteamUGCDetails[] lastQueryForCreationsResults) {
-		
-		lastQueryForCreations = lastQueryForCreationsResults;
-		
+	public static void acceptLastQueryForUGC(@Nullable SteamUGCDetails[] results) {
+
+		lastQueryForCreations = results;
+		queryPending = false;
+
 	}
-	
+
 	/**
-	 * Returns the array containing the last query for creations by the current user. 
-	 * 
-	 * @return Array containing the last query for Steam Workshop creations by the current user.
+	 * Returns whether a query for the user's items was sent and Steam hasn't answered it yet.
+	 *
+	 * @return Whether a query for the user's items is pending.
+	 */
+	public static boolean queryPending() {
+
+		return queryPending;
+
+	}
+
+	/**
+	 * Returns the results of the last query for the user's items.
+	 *
+	 * @return The results of the last query for the user's items, or {@code null} if it is pending or failed.
 	 */
 	public static SteamUGCDetails[] lastQueryForCreations() {
-		
+
 		return lastQueryForCreations;
-		
-	}
-	
-	private static CSFolder[] createItemFolders(CSFolder parent , WorkshopItemData item) throws IOException {
-	
-		CSFolder itemFolder = parent.createSubdirectory(item.title());
-	 	CSFolder[] folders = itemFolder.createSubdirectories("upload" , "meta");
 
-		FileOperations.copy(item.sourceScriptPath(), folders[0]);
-		item.writeWorkshopMetaFile(folders[1]);
-		item.writeItemMetaFile(folders[0]);
-		
-		return folders;
-		
 	}
-	
+
 	/**
-	 * Updates a newly created item.
-	 * 
-	 * @param title � title of the item
-	 * @param description � description of the item
-	 * @param type � script type for the item
-	 * @param visibility � visibility of the item
-	 * @param tags � creator defined tags for the item
-	 * @param previewImagePath � {@link cs.csss.annotation.Nullable @Nullable} filepath to an image to use for previews of the item
-	 * @param scriptPath � filepath to the script to upload
+	 * Returns the visibility the item was last uploaded with from this computer.
+	 *
+	 * @param ID published file ID of an item
+	 * @return The visibility, or {@code null} if this computer has no record of it.
 	 */
-	public static void updateNewItem(
-		Engine engine ,
-		UGC ugc ,
-		String title ,
-		String description ,
-		ScriptType type ,
-		PublishedFileVisibility visibility ,
-		String[] tags ,
-		String previewImagePath ,
-		String scriptPath
-	) {
+	public static PublishedFileVisibility recordedVisibility(SteamPublishedFileID ID) {
 
-		SteamPublishedFileID ID = workshopItems.get(workshopItems.size() - 1);
-		SteamUGCUpdateHandle updateHandle = ugc.startItemUpdate(SteamApplicationData.steamAppID() , ID);
-		
-		CSFolder workshopFolder = CSFolder.getRoot("program").getOrCreateSubdirectory("workshop");
-		
-		newItemUpdateInProgress = false;
-		
-		WorkshopItemData item = new WorkshopItemData(
-			ID , 
-			title , 
-			description , 
-			SteamLanguages.English , 
-			visibility , 
-			tags , 
-			scriptPath , 
-			previewImagePath
-		);
-		
-		String uploadFolderPath;
-		
-		try {
-			
-			uploadFolderPath = createItemFolders(workshopFolder.getOrCreateSubdirectory("creations") , item)[0].getRealPath();
-			createItemFolders(workshopFolder.getOrCreateSubdirectory("backups") , item);
-			
-		} catch (IOException e) {
-			
+		File record = new File(itemFolder(ID) , localFileName);
+		if(!record.isFile()) return null;
+
+		Properties properties = new Properties();
+		try(FileInputStream reader = new FileInputStream(record)) {
+
+			properties.load(reader);
+			return PublishedFileVisibility.valueOf(properties.getProperty(visibilityKey));
+
+		} catch(IOException | RuntimeException e) {
+
 			e.printStackTrace();
-			engine.newNotificationBox("Save to disk failed", "Your Workshop item could not be uploaded because writing it to disk failed.");
-			ugc.deleteItem(ID);			
-			return;
-			
+			return null;
+
 		}
-		
-		ugc.setItemTitle(updateHandle, title);
-		ugc.setItemDescription(updateHandle, description);
-		ugc.setItemVisibility(updateHandle, visibility);
-		ugc.setItemTags(updateHandle, tags);
-		ugc.setItemContent(updateHandle, uploadFolderPath);
-		if(previewImagePath != null) ugc.setItemPreview(updateHandle, previewImagePath);		
-		ugc.submitItemUpdate(updateHandle, "Initial Upload");
-		
+
 	}
-	
+
 	/**
-	 * Updates an existing UGC item given by {@code item}. The file ID from {@code item} is used to pass the new values for the various item data.
-	 * 
-	 * @param engine � the engine
-	 * @param ugc � the Steam UGC
-	 * @param item � the item to update
-	 * @param newTitle � the new title of the item
-	 * @param newDescription � the new description of the item
-	 * @param newVisibility � the new visibility of the item
-	 * @param newTags � the new tags for the item
-	 * @param newScriptPath � the filepath for the new script for the item
-	 * @param newPreviewImagePath � the filepath for the new preview image for the item
-	 * @param changeLogInput � a changelog message
+	 * Returns the script last uploaded for the item from this computer.
+	 *
+	 * @param ID published file ID of an item
+	 * @return The uploaded copy of the script, or {@code null} if this computer has none.
 	 */
-	public static void updateExistingItem(
-		Engine engine , 
-		UGC ugc , 
-		WorkshopItemData item ,
-		String newTitle ,
-		String newDescription ,
-		PublishedFileVisibility newVisibility ,
-		String[] newTags ,
-		String newScriptPath ,
-		String newPreviewImagePath ,
-		String changeLogInput
-	) {
-		
-		CSFolder workshop = CSFolder.getRoot("program").getSubdirectory("workshop");
-		CSFolder creationsFolder = workshop.getSubdirectory("creations");
+	public static File stagedScript(SteamPublishedFileID ID) {
 
-		CSFolder itemFolder = creationsFolder.getSubdirectory(item.title());
-		CSFolder metaFolder = itemFolder.getSubdirectory("meta");
-		CSFolder uploadFolder = itemFolder.getSubdirectory("upload");
-				
-		itemFolder.rename(newTitle);
-				
-		String uploadFolderPath = uploadFolder.getRealPath();
-		
-		WorkshopItemData newItemsData = new WorkshopItemData(
-			item.ID(), 
-			newTitle, 
-			newDescription, 
-			SteamLanguages.English, 
-			newVisibility, 
-			newTags, 
-			newScriptPath, 
-			newPreviewImagePath
-		);
-		
-		boolean modifiedBackups = false;
+		File[] scripts = new File(itemFolder(ID) , contentFolderName).listFiles((_ , name) -> name.endsWith(".py"));
+		return scripts == null || scripts.length == 0 ? null : scripts[0];
 
-		//the only time a backups folder may not be present prior to this method call would be if someone got a workshop item folder from someone
-		//else but not the backups folder, in which case going to upload this item for the first time would fail for the new developer.
-		CSFolder backups = workshop.getOrCreateSubdirectory("backups");
-		
+	}
+
+	/**
+	 * Forgets the item after it was deleted from the Workshop: deletes this computer's folder for it and removes it from the last query's
+	 * results, since Steam may still return it for a while.
+	 *
+	 * @param ID published file ID of an item
+	 */
+	public static void forgetItem(SteamPublishedFileID ID) {
+
+		if(lastQueryForCreations != null) lastQueryForCreations = Stream.of(lastQueryForCreations)
+			.filter(x -> !x.getPublishedFileID().equals(ID))
+			.toArray(SteamUGCDetails[]::new);
+
 		try {
-			
-			uploadFolder.clear();
-			metaFolder.clear();
-			String scriptName = new File(newScriptPath).getName();
-			FileOperations.copy(newScriptPath , uploadFolder.getRealPath() + CSFolder.separator + scriptName);
-			newItemsData.writeWorkshopMetaFile(metaFolder);
-			newItemsData.writeItemMetaFile(uploadFolder);
-			//update the backup
-			
-			CSFolder itemBackup = backups.getSubdirectory(item.title());
-			CSFolder backupUpload = itemBackup.getSubdirectory("upload");
-			backupUpload.clear();
-			modifiedBackups = true;
-			CSFolder backupMeta = itemBackup.getSubdirectory("meta");
-			backupMeta.clear();
 
-			FileOperations.copy(newScriptPath , backupUpload.getRealPath() + CSFolder.separator + scriptName);
-			newItemsData.writeWorkshopMetaFile(backupMeta);
-			newItemsData.writeItemMetaFile(backupUpload);
-			itemBackup.rename(newTitle);
-			
-		} catch (IOException e) {
-			
+			deleteRecursively(itemFolder(ID).toPath());
+
+		} catch(IOException e) {
+
 			e.printStackTrace();
-			
-			//revert to backup
-			if(!modifiedBackups) {
-				
-				try {
-					
-					backups.copy(item.title() , workshop.getSubdirectory("creations"));
-					
-				} catch (IOException e1) {
-					
-					e1.printStackTrace();
-					engine.newNotificationBox(
-						"Failed to Update", 
-						"Failed to update the item because an IO error occured. Restoring backup failed as well. Data loss likely occurred."
-					);
-					
-					return;
-					
-				}
-				
-				engine.newNotificationBox("Failed to Update", "Failed to update the item because an IO error occured.");
-				
-			}
-			
-			return;
-			
+
 		}
-		
-		SteamUGCUpdateHandle updateHandle = ugc.startItemUpdate(SteamApplicationData.steamAppID() , item.ID());
-		ugc.setItemTitle(updateHandle, newTitle);
-		ugc.setItemDescription(updateHandle , newDescription);
-		ugc.setItemUpdateLanguage(updateHandle, SteamLanguages.English.APILanguageCode);
-		ugc.setItemVisibility(updateHandle, newVisibility);
-		ugc.setItemTags(updateHandle, newTags);
-		ugc.setItemContent(updateHandle, uploadFolderPath);
-		if(newPreviewImagePath != null) ugc.setItemPreview(updateHandle , newPreviewImagePath);
-		ugc.submitItemUpdate(updateHandle, changeLogInput);			
-		
+
 	}
-	
-	/**
-	 * Creates and returns a {@code WorkshopItemdata} from the given {@code SteamPublishedFileID}.
-	 * 
-	 * @param publishedFileID � a handle for a published item
+
+	/*
+	 * Stages the pending item's content and submits it with its details. Staging failures end the upload, deleting a new item.
 	 */
-	public static void psuhNewPublishedFileID(SteamPublishedFileID publishedFileID) {
-		
-		newItemUpdateInProgress = true;
-		workshopItems.add(publishedFileID);
-				
+	private static void submit(Engine engine , UGC ugc , @Nullable String changeNote) {
+
+		File content;
+
+		try {
+
+			content = stage(pending);
+
+		} catch(IOException | RuntimeException e) {
+
+			e.printStackTrace();
+			if(pendingIsNew) ugc.deleteItem(pending.ID());
+			engine.newNotificationBox("Upload Failed" , "The script couldn't be prepared for upload: " + e.getMessage());
+			clear();
+			return;
+
+		}
+
+		SteamUGCUpdateHandle handle = ugc.startItemUpdate(SteamApplicationData.steamAppID() , pending.ID());
+		ugc.setItemTitle(handle , pending.title());
+		ugc.setItemDescription(handle , pending.description());
+		ugc.setItemUpdateLanguage(handle , SteamLanguages.English.APILanguageCode);
+		ugc.setItemVisibility(handle , pending.visibility());
+		ugc.setItemTags(handle , pending.tags());
+		ugc.setItemContent(handle , content.getAbsolutePath());
+		//without a new image, Steam keeps the item's current preview
+		if(pending.previewImagePath() != null) ugc.setItemPreview(handle , pending.previewImagePath());
+		ugc.submitItemUpdate(handle , changeNote);
+
+		pendingHandle = handle;
+		engine.startWorkshopUploadProgress();
+
 	}
-	
+
+	/*
+	 * Makes the item's content folder hold only a copy of its script and its item meta file, returning the folder. Steam reads the folder
+	 * after the submit, so it isn't touched again until the upload finished.
+	 */
+	private static File stage(WorkshopItemData item) throws IOException {
+
+		File script = new File(item.scriptPath());
+		if(!script.isFile()) throw new IOException(script.getName() + " doesn't exist anymore.");
+
+		File content = new File(itemFolder(item.ID()) , contentFolderName);
+		deleteRecursively(content.toPath());
+		Files.createDirectories(content.toPath());
+
+		Files.copy(script.toPath() , new File(content , script.getName()).toPath() , StandardCopyOption.REPLACE_EXISTING);
+		String name = script.getName();
+		WorkshopItemData.writeItemMeta(content , name.substring(0 , name.length() - ".py".length()) , item.tags());
+
+		return content;
+
+	}
+
+	private static void writeLocalRecord(WorkshopItemData item) throws IOException {
+
+		Properties properties = new Properties();
+		properties.setProperty(visibilityKey , item.visibility().name());
+		try(FileOutputStream writer = new FileOutputStream(new File(itemFolder(item.ID()) , localFileName))) {
+
+			properties.store(writer , "Sprite Studio's record of a Workshop item");
+
+		}
+
+	}
+
+	private static File itemFolder(SteamPublishedFileID ID) {
+
+		File workshop = CSFolder.getRoot("program").getOrCreateSubdirectory("workshop").asFile();
+		return new File(new File(workshop , itemsFolderName) , WorkshopItemData.IDString(ID));
+
+	}
+
+	private static void deleteRecursively(Path path) throws IOException {
+
+		if(!Files.exists(path)) return;
+		try(Stream<Path> paths = Files.walk(path)) {
+
+			//deepest first, so folders are empty when deleted
+			for(Path x : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator) Files.delete(x);
+
+		}
+
+	}
+
+	private static void clear() {
+
+		pending = null;
+		pendingIsNew = false;
+		pendingHandle = null;
+
+	}
+
 	private WorkshopUploadHelper() {}
-	
+
 }

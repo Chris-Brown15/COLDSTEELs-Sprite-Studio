@@ -16,11 +16,11 @@ import java.util.Objects;
 
 import cs.csss.misc.files.CSFolder;
 import cs.csss.project.AnimationFrame;
+import cs.csss.project.AnimationSwapType;
 import cs.csss.project.Artboard;
 import cs.csss.project.ArtboardPalette;
 import cs.csss.project.CSSSProject;
 import cs.csss.project.Layer;
-import cs.csss.project.NonVisualLayer;
 import cs.csss.project.VisualLayer;
 import sc.core.utils.SCIntReferencer;
 
@@ -191,7 +191,8 @@ public class CTSPFile {
 		putByte((byte) project.channelsPerPixel() , writer);
 		putInt(project.getNumberNonCopiedArtboards() , writer);
 		putInt(project.numberVisualLayers() , writer);
-		putInt(project.numberNonVisualLayers() , writer);
+		//nonvisual layers are written as NVQ data after the body (see CTSP3File)
+		putInt(0 , writer);
 		putInt(project.numberAnimations() , writer);
 		writePaletteChunks(writer);
 		putStringArray(visualLayerNamesToArray() , writer);
@@ -259,28 +260,32 @@ public class CTSPFile {
 	protected void writePaletteChunks(FileOutputStream writer) throws IOException {
 		
 		writePalette(project.visualPalette() , writer);
-		writePalette(project.getNonVisualPaletteBySize(1) , writer);
-		writePalette(project.getNonVisualPaletteBySize(2) , writer);
-		writePalette(project.getNonVisualPaletteBySize(3) , writer);
-		writePalette(project.getNonVisualPaletteBySize(4) , writer);
-		
+		//the four palettes of nonvisual layers before NVQ, kept empty so the body's layout doesn't change
+		for(int channels = 1 ; channels <= 4 ; channels++) {
+
+			putInt(ArtboardPalette.MAX_WIDTH , writer);
+			putInt(ArtboardPalette.MAX_HEIGHT , writer);
+			putByte((byte) channels , writer);
+			writeSize(writer , 0);
+
+		}
+
 	}
 	
 	private void writePalette(ArtboardPalette palette , FileOutputStream writer) throws IOException {
 		
 		int width = palette.width();
 		int height = palette.height();
-		int col = palette.currentCol();
-		int row = palette.currentRow();
 		int channels = palette.channelsPerPixel();
-		
+
 		putInt(width , writer);
 		putInt(height , writer);
 		putByte((byte)channels , writer);
-		
+
 		ByteBuffer texels = palette.texelData();
-		
-		int used = (row * width * channels) + (col * channels);
+
+		//every cell up to the last occupied one, so loading the cells in order puts each back at its own index
+		int used = palette.usedCellCount() * channels;
 		
 		writeSize(writer , used);
 		for(int i = 0 ; i < used ; i++) putByte(texels.get(i) , writer);
@@ -324,7 +329,8 @@ public class CTSPFile {
 		project.forEachVisualLayerPrototype(prototype -> {
 			
 			names[i.get()] = prototype.name();
-			i.mutate(x -> x++);
+			//a postfix increment would return the old value, so the counter would never advance
+			i.mutate(x -> x + 1);
 			
 		});
 		
@@ -339,22 +345,8 @@ public class CTSPFile {
 	 */
 	protected void writeNonVisualLayers(FileOutputStream writer) {
 
-		project.forEachNonVisualLayerPrototype(prototype -> {
-			
-			try {
-				
-				putString(prototype.name() , writer);
-				putByte((byte) prototype.sizeBytes() , writer);
-				
-			} catch (IOException e) {
-				
-				e.printStackTrace();
-				throw new IllegalStateException();
-				
-			}
-			
-		});
-				
+		//nonvisual layers are written as NVQ data after the body (see CTSP3File), so the body lists none
+
 	}
 	
 	/**
@@ -387,10 +379,10 @@ public class CTSPFile {
 				putString(artboard.name , writer);
 				putInt(artboard.width() , writer);
 				putInt(artboard.height() , writer);
-				putInt(activeLayerIndex(artboard) , writer);
-				putBoolean(artboard.isActiveLayerVisual() , writer);
+				//the body only holds visual layers; an active nonvisual layer is recorded with the NVQ data (see CTSP3File)
+				putInt(artboard.isActiveLayerVisual() ? activeLayerIndex(artboard) : 0 , writer);
+				putBoolean(true , writer);
 				writeVisualLayerChunks(artboard , writer);
-				writeNonVisualLayerChunks(artboard , writer);
 				
 			} catch(IOException e) {
 				
@@ -425,30 +417,6 @@ public class CTSPFile {
 		
 	}
 
-	/**
-	 * Writes nonvisual layer chunks to disk.
-	 * 
-	 * @param artboard artboard whose nonvisual layers are being written
-	 * @param writer writer to write with
-	 * @throws IOException if an exception occurs during writing.
-	 */
-	protected void writeNonVisualLayerChunks(Artboard artboard , FileOutputStream writer) throws IOException {
-		
-		var iter = artboard.nonVisualLayers();
-		while(iter.hasNext()) {
-			
-			NonVisualLayer x = iter.next();
-			
-			putString(x.name , writer);
-			putBoolean(x.locked() , writer);
-			putBoolean(x.hiding() , writer);
-			putByte((byte) x.bytesPerPixel() , writer); 
-			writeLayerPixelData(x , writer);
-			
-		}
-		
-	}
-	
 	private void writeLayerPixelData(Layer layer , FileOutputStream writer) throws IOException {
 
 		ByteBuffer layerPixelBuffer = layer.encode();
@@ -534,31 +502,16 @@ public class CTSPFile {
 	}
 	
 	private int activeLayerIndex(Artboard artboard) {
-		
-		if(artboard.isActiveLayerVisual()) {
-			
-			var iter = artboard.visualLayers();
-			int i = 0;
-			while(iter.hasNext()) { 
-				
-				if(artboard.isActiveLayer(iter.next())) return i;
-				i++;
-				
-			}
-			
-		} else {
 
-			var iter = artboard.nonVisualLayers();
-			int i = 0;
-			while(iter.hasNext()) { 
-				
-				if(artboard.isActiveLayer(iter.next())) return i;
-				i++;
-				
-			}
-			
-		}	
-		
+		var iter = artboard.visualLayers();
+		int i = 0;
+		while(iter.hasNext()) {
+
+			if(artboard.isActiveLayer(iter.next())) return i;
+			i++;
+
+		}
+
 		throw new IllegalStateException("No layer is active");
 		
 	}
@@ -579,8 +532,9 @@ public class CTSPFile {
 				putString(animation.name() , writer);
 				putInt(numberFrames , writer);
 				putFloat(animation.getFrameTime.getAsFloat() , writer);
-				putInt(animation.getUpdates.getAsInt() , writer);
-				putString(animation.defaultSwapType().name() , writer);
+				//frames only swap by time now; the updates and swap type fields stay so the format doesn't change
+				putInt(0 , writer);
+				putString(AnimationSwapType.SWAP_BY_TIME.name() , writer);
 				
 				for(int i = 0 ; i < numberFrames ; i++) writeAnimationFrameChunk(animation.getFrame(i) , writer);
 				
@@ -600,8 +554,8 @@ public class CTSPFile {
 		
 		putString(frame.artboardName() , writer);
 		putFloat(frame.time() , writer);
-		putInt(frame.updates() , writer);
-		putString(frame.swapType().name() , writer);
+		putInt(0 , writer);
+		putString(AnimationSwapType.SWAP_BY_TIME.name() , writer);
 		
 	}
 	
@@ -708,9 +662,21 @@ public class CTSPFile {
 
 		verifyReadValid();
 		return animations;
-		
+
 	}
-	
+
+	/**
+	 * Returns whether the loaded file's 0 millisecond frames are turned off, as in NVQ. In older files, a 0 millisecond frame showed for
+	 * one update, and frames could also swap by updates.
+	 *
+	 * @return Whether 0 millisecond frames of the loaded file are turned off.
+	 */
+	public boolean zeroTimeFramesAreOff() {
+
+		return false;
+
+	}
+
 	/**
 	 * Returns the names of visual layers of the loaded project.
 	 * 

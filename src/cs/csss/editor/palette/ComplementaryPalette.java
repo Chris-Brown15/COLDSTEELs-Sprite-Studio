@@ -7,73 +7,83 @@ import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
 
 /**
- * Palette generating complimentary colors from a given source.
+ * The color harmonies of the given color: its complement, then split complements, triad, square and the hues between, in that order. Colors are rotated in {@link OkLch}, keeping their lightness and chroma. Grays have no hue, so this palette is empty for
+ * them and for gray projects.
  */
 public final class ComplementaryPalette extends ColorPalette {
 
-	private static final int permutationsPossible = 6;
-	
-	private volatile ChannelBuffer[] palette;
-	
+	//hue rotations in degrees: complement, split complements, triad, square, then the rest of the circle in 30 degree steps
+	private static final float[] OFFSETS = {180 , 150 , 210 , 120 , 240 , 90 , 270 , 60 , 300 , 30 , 330};
+
+	//colors with less chroma than this are grays
+	private static final float GRAY_CHROMA = 0.02f;
+	private static final ChannelBuffer[] NONE = new ChannelBuffer[0];
+
+	private ChannelBuffer[] palette;
+	//the colors last generated, which are none for gray projects
+	private volatile ChannelBuffer[] generated = NONE;
+
+	private final float[] lch = new float[3];
+	private final int[] rgb = new int[3];
+
 	/**
-	 * Creates a new complimentary color palette.
-	 * 
-	 * @param initialValueScale — inital value scale for this palette.
+	 * Creates a Harmonies palette.
+	 *
+	 * @param initialValueScale number of colors to generate
 	 */
 	public ComplementaryPalette(int initialValueScale) {
 
-		super("Complementary", initialValueScale);
-		
+		super("Harmonies" , initialValueScale);
+
 	}
 
 	@Override public void setValueScale(int valueScale) {
 
 		super.defaultSetValueScale(valueScale);
 		synchronized(this) {
-			
+
 			palette = resizePalette(palette, new ChannelBuffer[valueScale], () -> new ChannelBuffer());
-			
+
 		}
 
 	}
 
-	@Override public synchronized ChannelBuffer[] generate(ColorPixel source, int channels) {
+	@Override public synchronized ColorPixel[] generate(ColorPixel source, int channels) {
 
-		//generate permutations of pixels with channel values swapped.
-		if(channels <= 2 || palette.length < permutationsPossible) {
-			
-			grayscalePalette(source);
-			return palette;
-			
+		if(channels < 1 || channels > 4) throw new IllegalArgumentException(channels + " is not a valid number of channels for a pixel.");
+
+		if(channels <= 2) {
+
+			generated = NONE;
+			return NONE;
+
 		}
-		
-		//swap green and red
-		palette[0].set(source.g() , source.r() , source.b() , source.a());
-		//swap blue and red
-		palette[1].set(source.b() , source.g() , source.r() , source.a());
-		//swap alpha and red
-		palette[2].set(source.a() , source.g() , source.b() , source.r());
-		//swap green and blue
-		palette[3].set(source.r() , source.b() , source.g() , source.a());
-		//swap green and alpha
-		palette[4].set(source.r() , source.a() , source.b() , source.g());
-		//swap blue and alpha
-		palette[5].set(source.r() , source.g() , source.a() , source.b());
-		
+
+		OkLch.fromSrgb(source.ur() , source.ug() , source.ub() , lch);
+		//a gray has no hue to rotate, so every color would be the same gray
+		if(lch[1] < GRAY_CHROMA) {
+
+			generated = NONE;
+			return NONE;
+
+		}
+
+		for(int i = 0 ; i < palette.length ; i++) {
+
+			OkLch.toSrgb(lch[0] , lch[1] , lch[2] + OFFSETS[i % OFFSETS.length] , rgb);
+			palette[i].set((byte) rgb[0] , (byte) rgb[1] , (byte) rgb[2] , source.a());
+
+		}
+
+		generated = palette;
 		return palette;
-		
+
 	}
 
-	@Override public ChannelBuffer[] get() {
-		
-		return palette;
-		
-	}
-	
-	private void grayscalePalette(ColorPixel source) {
-		
-		for(int i = 0 ; i < palette.length ; i++) if(palette[i] != null) palette[i].set(source.r() , source.g() , source.b() , source.a());
-		
+	@Override public ColorPixel[] get() {
+
+		return generated;
+
 	}
 
 }

@@ -2,10 +2,8 @@ package cs.csss.ui.menus;
 
 import static sc.core.ui.SCUIConstants.*;
 
-import cs.csss.engine.Engine;
 import sc.core.ui.SCElements.SCUI.SCDynamicRow;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCTextEditor;
-import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 
 
@@ -14,7 +12,6 @@ import sc.core.ui.SCNuklear;
  */
 public class ArtboardMenu extends Dialogue {
 
-	public SCUserInterface ui;
 	private final Runnable onFinish;
 	
 	private boolean isFinished = false;
@@ -31,15 +28,12 @@ public class ArtboardMenu extends Dialogue {
 	 */
 	public ArtboardMenu(SCNuklear nuklear , String title) {
 		
-		ui = new SCUserInterface(nuklear , title , 0.5f - (0.33f / 2) , 0.5f - (0.16f / 2) , 0.33f , 0.16f);
-		ui.flags |= UI_TITLED|UI_BORDERED;
+		super(nuklear , title);
 		
 		onFinish = () -> {
 			
-			nuklear.removeUserInterface(ui);
-			Engine.THE_TEMPORAL.onTrue(() -> true, ui::shutDown);
+			closeDialogue();
 			isFinished = true;
-			super.onFinish();
 			
 		};		
 		

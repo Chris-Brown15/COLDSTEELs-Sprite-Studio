@@ -18,7 +18,6 @@ import cs.csss.engine.Engine;
 import sc.core.ui.SCElements.SCUI.SCDynamicRow;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCRadio;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCTextEditor;
-import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 
 /**
@@ -26,8 +25,6 @@ import sc.core.ui.SCNuklear;
  */
 public class NewScriptMenu extends Dialogue {
 
-	private static final float width = 0.30f , height = 0.35f;
-	
 	private SCTextEditor nameInput;
 	private ScriptType type = null;
 	private boolean finished = false;
@@ -37,16 +34,7 @@ public class NewScriptMenu extends Dialogue {
 	 */
 	public NewScriptMenu(SCNuklear nuklear) {
 		
-		SCUserInterface ui = new SCUserInterface(
-			nuklear , 
-			"Choose type for new script" , 
-			.5f - (width / 2) , 
-			.5f - (height / 2) , 
-			width , 
-			height
-		);
-		
-		ui.flags |= UI_TITLED|UI_BORDERED;
+		super(nuklear , "Choose type for new script");
 		
 		ui.new SCDynamicRow(20).new SCText("Input name for new script.");
 		nameInput = ui.new SCDynamicRow().new SCTextEditor(999 , SCNuklear.NO_FILTER);
@@ -82,9 +70,7 @@ public class NewScriptMenu extends Dialogue {
 		
 		Runnable onFinish = () -> {
 			
-			nuklear.removeUserInterface(ui);
-			//deferred because this may run during the UI's own layout, which would then touch freed elements
-			Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
+			closeDialogue();
 			finished = true;
 			
 		};

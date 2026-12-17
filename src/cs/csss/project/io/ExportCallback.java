@@ -31,11 +31,11 @@ public interface ExportCallback {
 	/**
 	 * Exports {@link cs.csss.annotation.FreeAfterUse @FreeAfterUse} {@code data} as an image to disk at {@code location}.
 	 * 
-	 * @param location — location to write to
-	 * @param data — pixel data to write
-	 * @param width — width of the resulting image
-	 * @param height — height of the resulting image
-	 * @param channels — channels of the resulting image
+	 * @param location â€” location to write to
+	 * @param data â€” pixel data to write
+	 * @param width â€” width of the resulting image
+	 * @param height â€” height of the resulting image
+	 * @param channels â€” channels of the resulting image
 	 */
 	public void export(String location , ByteBuffer data , int width , int height , int channels);
 	

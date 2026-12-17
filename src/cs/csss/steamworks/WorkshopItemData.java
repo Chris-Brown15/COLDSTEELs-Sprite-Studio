@@ -1,5 +1,5 @@
 /**
- * 
+ *
  */
 package cs.csss.steamworks;
 
@@ -12,179 +12,111 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Objects;
 
+import com.codedisaster.steamworks.SteamNativeHandle;
 import com.codedisaster.steamworks.SteamPublishedFileID;
 import com.codedisaster.steamworks.SteamRemoteStorage.PublishedFileVisibility;
 
-import cs.csss.annotation.InDevelopment;
-import cs.csss.misc.files.CSFolder;
-import cs.ext.steamworks.SteamLanguages;
+import cs.csss.annotation.Nullable;
+import cs.csss.editor.ScriptType;
 
 /**
- * Container for all the data needed to publish or update a Workshop Item.
+ * The data of one Workshop upload, of a new item or an update of an existing one, as the upload and update menus collect it.
+ * <p>
+ * 	Also reads and writes the item meta file ({@code .ctsim}), which is uploaded with the script. It holds the item's tags, so an installed
+ * 	copy knows its script type without asking Steam.
+ * </p>
+ *
+ * @param ID published file ID of the item to update, or {@code null} for an item not created yet
+ * @param title title of the item
+ * @param description description of the item
+ * @param type script type of the item
+ * @param visibility visibility of the item
+ * @param tags tags of the item
+ * @param scriptPath file path of the script to upload
+ * @param previewImagePath file path of a PNG to use as the preview image, or {@code null} to keep the item's current one
+ * @param changeNote change note of an update, or {@code null} for none
  */
-@InDevelopment public record WorkshopItemData(
-	SteamPublishedFileID ID , 
-	String title , 
-	String description , 
-	SteamLanguages langauge , 
-	PublishedFileVisibility visibility , 
-	String[] tags , 
-	String sourceScriptPath , 
-	String previewImagePath
+public record WorkshopItemData(
+	@Nullable SteamPublishedFileID ID ,
+	String title ,
+	String description ,
+	ScriptType type ,
+	PublishedFileVisibility visibility ,
+	String[] tags ,
+	String scriptPath ,
+	@Nullable String previewImagePath ,
+	@Nullable String changeNote
 ) {
 
 	/**
-	 * File extension for workshop item meta data files.
+	 * File extension of item meta files.
 	 */
-	public static final String metaFileExtension = ".ctswm" , itemFileExtension = ".ctsim";
-	
+	public static final String itemFileExtension = ".ctsim";
+
 	/**
-	 * Writes a Workshop meta file to disk from the given parameters. 
-	 * 
-	 * @param metaFolder � folder to write the new file in
-	 * @param ID � Steam-provided Workshop item ID
-	 * @param title � title of the item
-	 * @param description � description of the item
-	 * @param language � language the item pertains to
-	 * @param visibility � visibility of the item
-	 * @param tags � tags for the item
-	 * @param sourceScriptPath � file path to the script to upload
-	 * @param previewImagePath � file path to a preview image for this item
-	 * @throws IOException if an IO error occurs while writing this file to disk.
+	 * Returns the decimal form of {@code ID}, which is how Steam shows it, such as in the URL of the item's page.
+	 *
+	 * @param ID a published file ID
+	 * @return Decimal string of {@code ID}.
+	 * @throws NullPointerException if {@code ID} is {@code null}.
 	 */
-	public static void writeWorkshopMeta(
-		CSFolder metaFolder , 
-		SteamPublishedFileID ID , 
-		String title , 
-		String description , 
-		SteamLanguages language , 
-		PublishedFileVisibility visibility ,
-		String[] tags ,
-		String sourceScriptPath ,
-		String previewImagePath
-	) throws IOException {
-		
-		File sourceFile = new File(metaFolder.getRealPath() + CSFolder.separator + title + metaFileExtension);
-		
-		try(FileOutputStream writer = new FileOutputStream(sourceFile)) {
-			
-			putLong(Long.parseLong(ID.toString() , 16) , writer);
-			putString(title , writer);
-			putString(description, writer);
-			putInt(language.ordinal() , writer);
-			putString(visibility.name() , writer);
-			putStringArray(tags , writer);
-			putString(sourceScriptPath , writer);
-			putString(previewImagePath , writer);
-			
-		} 
-		
-		sourceFile.setWritable(false);
-		
+	public static String IDString(SteamPublishedFileID ID) {
+
+		return Long.toUnsignedString(SteamNativeHandle.getNativeHandle(Objects.requireNonNull(ID)));
+
 	}
-	
+
 	/**
-	 * Writes an item meta file to the given folder. This file simply contains tags of the script.
-	 * 
-	 * @param uploadFolder � folder to be uploaded to Steam
-	 * @param title � title of the item being written for
-	 * @param tags � the array of tags defining the item being uploaded
+	 * Writes an item meta file holding {@code tags} to {@code folder}.
+	 *
+	 * @param folder folder to be uploaded to Steam
+	 * @param name name of the file, without its extension
+	 * @param tags the tags of the item being uploaded
 	 * @throws IOException if an IO error occurs while writing to the file.
 	 */
-	public static void writeItemMeta(CSFolder uploadFolder , String title , String[] tags) throws IOException {
-		
-		File sourceFile = new File(uploadFolder.getRealPath() + CSFolder.separator + title + itemFileExtension);
-		
-		try(FileOutputStream writer = new FileOutputStream(sourceFile)) {
-			
+	public static void writeItemMeta(File folder , String name , String[] tags) throws IOException {
+
+		try(FileOutputStream writer = new FileOutputStream(new File(folder , name + itemFileExtension))) {
+
 			putStringArray(tags , writer);
-			
+
 		}
-		
+
 	}
-	
+
 	/**
-	 * Loads and returns a {@code WorkshopItemData} from {@code metaFilePath}, a filepath to a {@code .ctswm} file.
-	 * 
-	 * @param metaFilePath � filepath to a workshop meta file
-	 * @return {@code WorkshopItemData} whose fields are given by the file at {@code metaFilePath}.
-	 * @throws NullPointerException if {@code metaFilePath} is {@code null}.
-	 * @throws FileNotFoundException if {@code metaFilePath} does not exist.
-	 * @throws IllegalArgumentException if {@code metaFilePath} does not end with the workshop meta file extension.
-	 * @throws IOException if an IO error occurs while reading the file.
-	 */
-	public static WorkshopItemData loadWorkshopMeta(String metaFilePath) throws FileNotFoundException, IOException {
-		
-		Objects.requireNonNull(metaFilePath);
-		if(!metaFilePath.endsWith(metaFileExtension)) throw new IllegalArgumentException(metaFilePath + " is not Workshop Meta File.");
-		 
-		try(FileInputStream reader = new FileInputStream(metaFilePath)) {
-		
-			return new WorkshopItemData(
-				new SteamPublishedFileID(getLong(reader)) , 
-				getString(reader) , 
-				getString(reader) , 
-				SteamLanguages.values()[getInt(reader)] ,
-				PublishedFileVisibility.valueOf(getString(reader)) , 
-				getStringArray(reader) ,
-				getString(reader) ,
-				getString(reader));
-			
-		} 		
-				
-	}
-	
-	/**
-	 * Reads and returns the item metadata located at {@code metaFilePath}.
-	 * 
-	 * @param metaFilePath � filepath to a {@code .ctsim} file
-	 * @return Array of strings containing metadata.
+	 * Reads and returns the tags held by the item meta file at {@code metaFilePath}.
+	 *
+	 * @param metaFilePath file path to a {@code .ctsim} file
+	 * @return The tags.
 	 * @throws NullPointerException if {@code metaFilePath} is null.
 	 * @throws FileNotFoundException if {@code metaFilePath} does not point to a file.
 	 * @throws IllegalArgumentException if {@code metaFilePath} is not a {@code .ctsim} file.
 	 * @throws IOException if an IO error occurs during reading.
 	 */
 	public static String[] loadItemMeta(String metaFilePath) throws FileNotFoundException, IOException {
-		
+
 		Objects.requireNonNull(metaFilePath);
 		if(!metaFilePath.endsWith(itemFileExtension)) throw new IllegalArgumentException(metaFilePath + " is not an Item Meta file.");
-		
-		try(FileInputStream reader = new FileInputStream(metaFilePath)) {
-			
-			return getStringArray(reader);
-			
-		}
-		
-	}
-	
-	/**
-	 * Writes this workshop item data to disk as a {@code .ctswm} file.
-	 * 
-	 * @param destination � write destination
-	 * @throws IOException if an IO error occurs while writing this file to disk.
-	 */
-	public void writeWorkshopMetaFile(CSFolder destination) throws IOException {
-		
-		writeWorkshopMeta(destination, ID, title, description, langauge, visibility, tags, sourceScriptPath, previewImagePath);
-				
-	}
-	
-	/**
-	 * Writes this {@code WorkshopItemData}'s tags to disk as a form of identifying what type of script it is. 
-	 * 
-	 * @param destination � write destination folder
-	 * @throws IOException if an IO error occurs while writing this file to disk.
-	 */
-	public void writeItemMetaFile(CSFolder destination) throws IOException {
-		
-		writeItemMeta(destination, title, tags);
-				
-	}
-	
-	@Override public boolean equals(Object obj) {
 
-		return obj instanceof WorkshopItemData asID && asID.ID.equals(ID);
-		
+		try(FileInputStream reader = new FileInputStream(metaFilePath)) {
+
+			return getStringArray(reader);
+
+		}
+
+	}
+
+	/**
+	 * Returns a copy of this data whose ID is {@code ID}.
+	 *
+	 * @param ID published file ID of the item
+	 * @return Copy of this data for the item {@code ID}.
+	 */
+	public WorkshopItemData withID(SteamPublishedFileID ID) {
+
+		return new WorkshopItemData(ID , title , description , type , visibility , tags , scriptPath , previewImagePath , changeNote);
+
 	}
 
 }

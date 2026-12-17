@@ -12,7 +12,13 @@ import static org.lwjgl.opengl.GL30C.glTexSubImage2D;
 import static org.lwjgl.opengl.GL30C.glTexImage2D;
 import static org.lwjgl.opengl.GL30C.glDisable;
 import static org.lwjgl.opengl.GL30C.glEnable;
+import static org.lwjgl.opengl.GL11C.GL_UNPACK_ALIGNMENT;
+import static org.lwjgl.opengl.GL11C.GL_UNPACK_ROW_LENGTH;
+import static org.lwjgl.opengl.GL11C.glPixelStorei;
+import static org.lwjgl.opengl.GL11C.glGetInteger;
+import static org.lwjgl.opengl.GL11C.nglTexSubImage2D;
 
+import static org.lwjgl.system.MemoryUtil.memAddress;
 import static org.lwjgl.system.MemoryUtil.memCopy;
 
 import static sc.core.graphics.SCRendererConstants.*;
@@ -24,6 +30,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.EmptyStackException;
 import java.util.HashMap;
 import java.util.List;
@@ -47,8 +55,14 @@ import sc.core.graphics.SCVAO;
 import sc.core.graphics.utils.SCVertexBufferBuilder;
 
 /**
- * Texture used as a container of color values. The indices of pixels in the artboard are the values pixels of 
- * {@link cs.csss.project.IndexTexture IndexTexture} will contain, which are used in shaders to lookup and display the correct color. 
+ * Texture used as a container of color values. The indices of pixels in the artboard are the values pixels of
+ * {@link cs.csss.project.IndexTexture IndexTexture} will contain, which are used in shaders to lookup and display the correct color.
+ *
+ * <p>
+ * 	Each position of the palette is a cell. A cell is occupied once it holds a color. New colors are appended to the lowest free cell
+ * 	{@link #layout() the layout} allows, and the cells appended are remembered in order so undo can take the newest back off. Cells can
+ * 	also be written anywhere directly, which is how the palette editor works, so the occupied cells need not be contiguous.
+ * </p>
  */
 @RenderThreadOnly public class ArtboardPalette extends SCTexture {
 
@@ -56,12 +70,76 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 * OpenGL constant for the channel type for GL functions.
 	 */
 	public static final int glChannelType = GL_UNSIGNED_BYTE;
-	
-	public static final int MAX_WIDTH = 256 , MAX_HEIGHT = 256;
-	
-	short currentRow = 0 , currentCol = 0;	
 
-	final int channelsPerPixel;	
+	public static final int MAX_WIDTH = 256 , MAX_HEIGHT = 256;
+
+	/**
+	 * Decides which cells of a palette new colors may be appended to and which can be found by color, and hears about appends. The
+	 * default allows any free cell and finds every occupied one.
+	 */
+	public interface CellLayout {
+
+		/**
+		 * The layout of palettes that don't share their cells with anything.
+		 */
+		CellLayout DEFAULT = new CellLayout() {};
+
+		/**
+		 * Returns whether a new color may be appended to {@code slot} of {@code palette}.
+		 *
+		 * @param palette a palette
+		 * @param slot row-major cell index
+		 * @return Whether {@code slot} is free for appending.
+		 */
+		default boolean freeForAppend(ArtboardPalette palette , int slot) {
+
+			return !palette.occupied.get(slot);
+
+		}
+
+		/**
+		 * Returns whether the occupied cell {@code slot} of {@code palette} may be returned when searching for a color.
+		 *
+		 * @param palette a palette
+		 * @param slot row-major cell index of an occupied cell
+		 * @return Whether {@code slot} can be found by color.
+		 */
+		default boolean findable(ArtboardPalette palette , int slot) {
+
+			return true;
+
+		}
+
+		/**
+		 * Called after {@code color} was appended to {@code slot} of {@code palette}.
+		 *
+		 * @param palette a palette
+		 * @param slot the cell appended to
+		 * @param color the color appended
+		 */
+		default void appended(ArtboardPalette palette , int slot , ColorPixel color) {}
+
+		/**
+		 * Called after the color appended to {@code slot} of {@code palette} was popped.
+		 *
+		 * @param palette a palette
+		 * @param slot the cell freed
+		 */
+		default void popped(ArtboardPalette palette , int slot) {}
+
+	}
+
+	//which cells hold a color, the cells appended in order, and the lowest cell that might be free for appending
+	private final BitSet occupied = new BitSet();
+	private int[] appendLog = new int[256];
+	private int appendCount = 0 , searchHint = 0;
+	private CellLayout layout = CellLayout.DEFAULT;
+	//the set this palette belongs to, if it is one of a project's visual palettes
+	PaletteSet set;
+	//if this is a nonvisual layer type's data palette, the palette holding the colors its values are drawn with
+	ArtboardPalette displayPalette;
+
+	final int channelsPerPixel;
 	
 	private int	glDataFormat , pixelSizeBytes , paletteWidth = MAX_WIDTH , paletteHeight = MAX_HEIGHT;
 	
@@ -71,7 +149,7 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 
 	/**
 	 * Maps a packed color (see {@link #packColor(ColorPixel)}) to the lowest used slot holding it, so color searches don't scan the whole
-	 * palette. Only slots in the used region (below {@link #usedSlots()}) are indexed, excluding the two checkered background slots.
+	 * palette. Only occupied cells the layout lets be found are indexed, excluding the two checkered background slots.
 	 */
 	private final HashMap<Integer , Integer> colorSlots = new HashMap<>();
 
@@ -135,8 +213,10 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 				
 		paletteMemory = BufferUtils.createByteBuffer(paletteHeight * paletteWidth * channelsPerPixel);
 		
-		put(new PalettePixel(darkerCheckeredBackground));
-		put(new PalettePixel(lighterCheckeredBackground));
+		//the checkered background cells are written directly so they are never popped as appended colors
+		put(0 , 0 , new PalettePixel(darkerCheckeredBackground));
+		put(1 , 0 , new PalettePixel(lighterCheckeredBackground));
+		searchHint = 2;
 
 	 	SCVertexBufferBuilder vertices = new SCVertexBufferBuilder(POSITION_2D|UV);
 	 	vertices.dimensions(paletteWidth, paletteHeight);
@@ -149,38 +229,50 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	
 	void put(ColorPixel pixelData) {
 
-		//never wrap around and overwrite existing colors, pixels may still reference them
-		if(isFull()) {
+		append(pixelData);
+
+	}
+
+	/**
+	 * Appends {@code pixelData} to the lowest free cell, returning that cell, or -1 if no cell is free. Occupied cells are never
+	 * overwritten, since pixels may still reference them.
+	 */
+	private int append(ColorPixel pixelData) {
+
+		int slot = nextFreeSlot();
+		if(slot == -1) {
 
 			syserrln("This palette is full, the color was not added.");
-			return;
+			return -1;
 
 		}
 
-		int slot = usedSlots();
-		put(currentCol , currentRow , pixelData);
+		put(slot % paletteWidth , slot / paletteWidth , pixelData);
+		if(appendCount == appendLog.length) appendLog = Arrays.copyOf(appendLog , appendCount * 2);
+		appendLog[appendCount++] = slot;
+		searchHint = slot + 1;
+		layout.appended(this , slot , pixelData);
+		return slot;
 
-		currentCol++;
+	}
 
-		if(currentCol == paletteWidth) {
+	/**
+	 * Returns the lowest cell at or above the search hint that {@link #layout} allows appending to, or -1 if there is none. The hint only
+	 * moves back when a cell is freed, so appending is amortized constant time.
+	 */
+	private int nextFreeSlot() {
 
-			currentRow++;
-			currentCol = 0;
+		int cells = paletteWidth * paletteHeight;
+		for(int slot = searchHint ; slot < cells ; slot++) if(layout.freeForAppend(this , slot)) {
+
+			searchHint = slot;
+			return slot;
 
 		}
 
-		//the slot only becomes part of the used region now, so index it after advancing
-		indexSlot(slot);
+		searchHint = cells;
+		return -1;
 
-//		if(currentRow == paletteHeight) {
-//
-//			paletteHeight += resizeInterval;
-//			resizeInterval <<= 1;
-//			
-//			resizeAndCopy(paletteWidth , paletteHeight);
-//			
-//		}
-		
 	}
 	
 	void setPaletteMemory(ByteBuffer texels , int width , int height) {
@@ -193,7 +285,8 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	
 	void resizeAndCopy(int newWidth , int newHeight) {
 		
-		syserrln("Resizing, new palette is " + paletteWidth + " x " + paletteHeight);
+		//information, not a problem
+		sysoutln("Resizing, new palette is " + paletteWidth + " x " + paletteHeight);
 		
 		ByteBuffer newPaletteMemory = BufferUtils.createByteBuffer(paletteHeight * paletteWidth * channelsPerPixel);
 		int palettePosition = paletteMemory.position();
@@ -219,20 +312,9 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 */
 	public void put(int xIndex , int yIndex , ColorPixel writeThis) {
 
-		int slot = yIndex * paletteWidth + xIndex;
-		//direct edits can overwrite a used slot, so keep the color index in sync with its new color
-		boolean inUsedRegion = slot < usedSlots();
-		if(inUsedRegion) unindexSlot(slot);
+		putCell(xIndex , yIndex , writeThis);
 
 		try(MemoryStack stack = MemoryStack.stackPush()) {
-
-			//buffer this into the CPU buffer
-			int position = paletteMemory.position();
-			paletteMemory.position(yIndex * paletteWidth * pixelSizeBytes + xIndex * pixelSizeBytes);
-			ColorPixel.buffer(paletteMemory , writeThis , pixelSizeBytes);
-			paletteMemory.position(position);
-
-			if(inUsedRegion) indexSlot(slot);
 
 			ByteBuffer imageDataAsPtr = stack.malloc(pixelSizeBytes);
 			ColorPixel.buffer(imageDataAsPtr, writeThis, pixelSizeBytes);			
@@ -241,9 +323,278 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 			activate();
 			glTexSubImage2D(GL_TEXTURE_2D , 0 , xIndex , yIndex , 1 , 1 , glDataFormat , glChannelType , imageDataAsPtr);
 			deactivate();
-					
+
 		}
-		
+
+	}
+
+	/**
+	 * Writes {@code color} into the cell at the given indices of the CPU copy of this palette and marks it occupied, without sending it to
+	 * the GPU. Call {@link #uploadRegion(int, int, int, int)} afterward.
+	 *
+	 * @param xIndex x index of the cell
+	 * @param yIndex y index of the cell
+	 * @param color color to write
+	 */
+	public void putCell(int xIndex , int yIndex , ColorPixel color) {
+
+		int slot = yIndex * paletteWidth + xIndex;
+		//the cell may already hold a color, so keep the color index in sync with its new color
+		boolean wasOccupied = occupied.get(slot);
+		if(wasOccupied) unindexSlot(slot);
+
+		int position = paletteMemory.position();
+		paletteMemory.position(slot * pixelSizeBytes);
+		ColorPixel.buffer(paletteMemory , color , pixelSizeBytes);
+		paletteMemory.position(position);
+
+		occupied.set(slot);
+		indexSlot(slot);
+
+	}
+
+	/**
+	 * Frees the cell at the given indices of the CPU copy of this palette, writing the free cell color there, without sending it to the
+	 * GPU. Call {@link #uploadRegion(int, int, int, int)} afterward. The two checkered background cells are never freed.
+	 *
+	 * @param xIndex x index of the cell
+	 * @param yIndex y index of the cell
+	 */
+	public void clearCell(int xIndex , int yIndex) {
+
+		int slot = yIndex * paletteWidth + xIndex;
+		if(slot < 2) return;
+		if(occupied.get(slot)) unindexSlot(slot);
+		writeFreeColor(slot);
+		occupied.clear(slot);
+		if(slot < searchHint) searchHint = slot;
+
+	}
+
+	private void writeFreeColor(int slot) {
+
+		//transparent where there is an alpha channel, otherwise white, which is what freed cells have always held
+		byte free = channelsPerPixel % 2 == 0 ? 0 : (byte) 0xff;
+		int base = slot * pixelSizeBytes;
+		for(int i = 0 ; i < pixelSizeBytes ; i++) paletteMemory.put(base + i , free);
+
+	}
+
+	/**
+	 * Sends a box of the CPU copy of this palette to the GPU texture, in one upload.
+	 *
+	 * @param leftX left x index of the box
+	 * @param bottomY bottom y index of the box
+	 * @param width width of the box
+	 * @param height height of the box
+	 */
+	public void uploadRegion(int leftX , int bottomY , int width , int height) {
+
+		if(width <= 0 || height <= 0) return;
+
+		activate();
+		//rows of the box are a whole palette row apart in the CPU copy
+		int previousAlignment = glGetInteger(GL_UNPACK_ALIGNMENT);
+		glPixelStorei(GL_UNPACK_ROW_LENGTH , paletteWidth);
+		glPixelStorei(GL_UNPACK_ALIGNMENT , 1);
+		nglTexSubImage2D(
+			GL_TEXTURE_2D ,
+			0 ,
+			leftX ,
+			bottomY ,
+			width ,
+			height ,
+			glDataFormat ,
+			glChannelType ,
+			memAddress(paletteMemory , 0) + ((long) bottomY * paletteWidth + leftX) * pixelSizeBytes
+		);
+
+		glPixelStorei(GL_UNPACK_ROW_LENGTH , 0);
+		glPixelStorei(GL_UNPACK_ALIGNMENT , previousAlignment);
+		deactivate();
+
+	}
+
+	/**
+	 * Returns the color of the cell at the given indices as it is displayed, packed as {@code 0xRRGGBBAA}, without allocating. One and two
+	 * channel colors are gray, and colors without alpha are opaque.
+	 *
+	 * @param xIndex x index of a cell
+	 * @param yIndex y index of a cell
+	 * @return The displayed color of the cell.
+	 */
+	public int displayRGBA(int xIndex , int yIndex) {
+
+		int base = (yIndex * paletteWidth + xIndex) * pixelSizeBytes;
+		int first = Byte.toUnsignedInt(paletteMemory.get(base));
+		return switch(channelsPerPixel) {
+			case 1 -> first << 24 | first << 16 | first << 8 | 0xff;
+			case 2 -> first << 24 | first << 16 | first << 8 | Byte.toUnsignedInt(paletteMemory.get(base + 1));
+			case 3 -> first << 24 | Byte.toUnsignedInt(paletteMemory.get(base + 1)) << 16 | Byte.toUnsignedInt(paletteMemory.get(base + 2)) << 8 | 0xff;
+			default ->
+				first << 24 |
+				Byte.toUnsignedInt(paletteMemory.get(base + 1)) << 16 |
+				Byte.toUnsignedInt(paletteMemory.get(base + 2)) << 8 |
+				Byte.toUnsignedInt(paletteMemory.get(base + 3));
+		};
+
+	}
+
+	/**
+	 * Returns whether the cell at the given indices holds a color.
+	 *
+	 * @param xIndex x index of a cell
+	 * @param yIndex y index of a cell
+	 * @return Whether the cell is occupied.
+	 */
+	public boolean isOccupied(int xIndex , int yIndex) {
+
+		return occupied.get(yIndex * paletteWidth + xIndex);
+
+	}
+
+	/**
+	 * Returns the number of cells up to and including the last occupied one, at least the two checkered background cells.
+	 *
+	 * @return Number of cells in use, counting free cells before the last occupied one.
+	 */
+	public int usedCellCount() {
+
+		return Math.max(occupied.length() , 2);
+
+	}
+
+	/**
+	 * Returns the occupied cells of this palette, one bit per row-major cell index. The result must not be modified.
+	 *
+	 * @return The occupied cells.
+	 */
+	public BitSet occupiedCells() {
+
+		return occupied;
+
+	}
+
+	/**
+	 * Frees every cell that is occupied but not set in {@code keep}, other than the two checkered background cells, then forgets the
+	 * order colors were appended in, treating every occupied cell as appended in index order. Used when loading a palette whose cells
+	 * were not filled in order. The GPU texture is updated.
+	 *
+	 * @param keep cells to keep occupied
+	 */
+	public void keepOnlyOccupied(BitSet keep) {
+
+		for(int slot = occupied.nextSetBit(2) ; slot >= 0 ; slot = occupied.nextSetBit(slot + 1)) {
+
+			if(!keep.get(slot)) clearCell(slot % paletteWidth , slot / paletteWidth);
+
+		}
+
+		resetAppendLog();
+		uploadRegion(0 , 0 , paletteWidth , paletteHeight);
+
+	}
+
+	/**
+	 * Makes the append order the occupied cells in index order and moves the search hint back to the start, so undo can only pop cells
+	 * appended from now on in the expected order. Used after loading.
+	 */
+	public void resetAppendLog() {
+
+		appendCount = 0;
+		for(int slot = occupied.nextSetBit(2) ; slot >= 0 ; slot = occupied.nextSetBit(slot + 1)) {
+
+			if(appendCount == appendLog.length) appendLog = Arrays.copyOf(appendLog , appendCount * 2);
+			appendLog[appendCount++] = slot;
+
+		}
+
+		searchHint = 2;
+
+	}
+
+	/**
+	 * Returns how many colors have been appended and not popped. Unlike a cell count, this changes only when colors are appended or
+	 * popped, so undo can tell whether its colors are still the newest.
+	 *
+	 * @return Number of appended colors.
+	 */
+	public int appendCount() {
+
+		return appendCount;
+
+	}
+
+	/**
+	 * Returns the palette pixels referring to this palette are drawn with: the {@link PaletteSet#shown() shown} palette of its set if it
+	 * is a project's primary visual palette, the display palette if it is a nonvisual layer type's data palette (see
+	 * {@link NonVisualLayerPrototype}), otherwise this palette.
+	 *
+	 * @return The palette to draw with.
+	 */
+	public ArtboardPalette displayed() {
+
+		PaletteSet set = this.set;
+		if(set != null && set.primary().palette() == this) return set.shown().palette();
+		return displayPalette != null ? displayPalette : this;
+
+	}
+
+	/**
+	 * Returns whether this palette holds values which are drawn with the colors of a separate palette, as a layer type's data palette does.
+	 *
+	 * @return {@code true} if this palette has a display palette.
+	 */
+	public boolean hasDisplayPalette() {
+
+		return displayPalette != null;
+
+	}
+
+	/**
+	 * Returns the set this palette belongs to, or {@code null} if it is not one of a project's visual palettes.
+	 *
+	 * @return The palette set of this palette.
+	 */
+	public PaletteSet paletteSet() {
+
+		return set;
+
+	}
+
+	/**
+	 * Returns the layout deciding which cells this palette appends to and finds by color.
+	 *
+	 * @return The layout of this palette.
+	 */
+	public CellLayout layout() {
+
+		return layout;
+
+	}
+
+	/**
+	 * Sets the layout deciding which cells this palette appends to and finds by color, then rebuilds the color index.
+	 *
+	 * @param layout the new layout
+	 */
+	public void layout(CellLayout layout) {
+
+		this.layout = Objects.requireNonNull(layout);
+		reindex();
+
+	}
+
+	/**
+	 * Rebuilds the color index from the occupied cells the layout lets be found, and moves the search hint back to the start. Call after
+	 * the layout's rules change, such as a subregion being added or removed.
+	 */
+	public void reindex() {
+
+		colorSlots.clear();
+		for(int slot = occupied.nextSetBit(2) ; slot >= 0 ; slot = occupied.nextSetBit(slot + 1)) indexSlot(slot);
+		searchHint = 2;
+
 	}
 		
 	PalettePixel getColorByIndices(int xIndex , int yIndex) {
@@ -273,22 +624,20 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 		if(indices != null) return indices;
 
 		//no room for a new color, so use the closest existing one rather than overwriting anything
-		if(isFull()) return getIndicesOfNearestColor(colors);
-
-		indices = new IndexPixel(currentCol , currentRow);
-		put(colors);
-		return indices;
+		int slot = append(colors);
+		if(slot == -1) return getIndicesOfNearestColor(colors);
+		return new IndexPixel(slot % paletteWidth , slot / paletteWidth);
 
 	}
 
 	/**
-	 * Returns whether every position of this palette has been filled by {@link ArtboardPalette#put(ColorPixel) put}.
+	 * Returns whether no cell is left that a new color could be appended to.
 	 *
 	 * @return Whether this palette has no room for new colors.
 	 */
 	public boolean isFull() {
 
-		return currentRow >= paletteHeight;
+		return nextFreeSlot() == -1;
 
 	}
 
@@ -308,13 +657,13 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 
 		}
 
-		int numberColors = (currentRow * paletteWidth) + currentCol;
 		int nearest = 2;
 		long nearestDistance = Long.MAX_VALUE;
 
 		//starts at 2 to skip the background colors
-		for(int i = 2 ; i < numberColors ; i++) {
+		for(int i = occupied.nextSetBit(2) ; i >= 0 ; i = occupied.nextSetBit(i + 1)) {
 
+			if(!layout.findable(this , i)) continue;
 			int base = i * pixelSizeBytes;
 			long distance = 0;
 			for(int j = 0 ; j < channelsPerPixel ; j++) {
@@ -340,10 +689,8 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	/**
 	 * Returns the indices of the given color in this palette, or <code>null</code> if it is not found. 
 	 * <p>
-	 * 	<b>Note:</b> this method does not check for {@code color} in the entire palette. It only checks the rows and columns that have been modified
-	 * 	by {@link ArtboardPalette#putOrGetColors(ColorPixel) putOrGetColors}, which places colors in the palette sequentially next to each other 
-	 * 	along rows of the palette from left to right. Therefore, if you modify the palette directly and you place your colors elsewhere, they likeky
-	 *  won't be found by this method. 
+	 * 	Every occupied cell the {@link #layout() layout} lets be found is searched, through an index, so cells written directly are found
+	 * 	too. Cells of palette subregions are not found, so plain drawing never ties itself to a cell of the palette's texture.
 	 * </p>
 	 * 
 	 * @param color the color to find
@@ -353,17 +700,6 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 
 		Integer slot = colorSlots.get(packColor(color));
 		return slot == null ? null : new IndexPixel(slot % paletteWidth , slot / paletteWidth);
-
-	}
-
-	/**
-	 * Returns the number of slots that have been filled sequentially by {@link #put(ColorPixel)}.
-	 *
-	 * @return Number of used slots of this palette.
-	 */
-	private int usedSlots() {
-
-		return currentRow * paletteWidth + currentCol;
 
 	}
 
@@ -397,9 +733,10 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	}
 
 	/**
-	 * Adds the color currently stored at {@code slot} to the color index, keeping the lowest slot if the color is already indexed.
+	 * Adds the color currently stored at {@code slot} to the color index, keeping the lowest slot if the color is already indexed. Cells
+	 * the layout doesn't let be found are skipped.
 	 *
-	 * @param slot row-major slot index in the used region
+	 * @param slot row-major index of an occupied cell
 	 */
 	private void indexSlot(int slot) {
 
@@ -407,7 +744,7 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 		 * The checkered background slots are never found by color. Export hides them by zeroing their alpha, so a user color that happens
 		 * to equal a checker color must get its own slot or it would vanish from exports. Background lookups use the slots directly.
 		 */
-		if(slot < 2) return;
+		if(slot < 2 || !layout.findable(this , slot)) return;
 		colorSlots.merge(packSlot(slot) , slot , Math::min);
 
 	}
@@ -416,7 +753,7 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	 * Removes the color currently stored at {@code slot} from the color index, if that slot is the one indexed for it. Must be called
 	 * before the slot is overwritten.
 	 *
-	 * @param slot row-major slot index in the used region
+	 * @param slot row-major index of an occupied cell
 	 */
 	private void unindexSlot(int slot) {
 
@@ -427,8 +764,7 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 		colorSlots.remove(key);
 
 		//a later slot may hold the same color, and it should still be found. Indexed slots are the lowest, so only look above this one.
-		int used = usedSlots();
-		for(int i = slot + 1 ; i < used ; i++) if(packSlot(i) == key) {
+		for(int i = occupied.nextSetBit(slot + 1) ; i >= 0 ; i = occupied.nextSetBit(i + 1)) if(packSlot(i) == key && layout.findable(this , i)) {
 
 			colorSlots.put(key , i);
 			return;
@@ -482,25 +818,25 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	}
 
 	/**
-	 * Returns current column of this palette.
-	 * 
-	 * @return Current column of this palette.
+	 * Returns the column of the lowest cell that might be free for appending.
+	 *
+	 * @return Column of the next free cell.
 	 */
 	public int currentCol() {
-		
-		return currentCol;
-		
+
+		return searchHint % paletteWidth;
+
 	}
 
 	/**
-	 * Returns current row of this palette.
-	 * 
-	 * @return Current row of this palette.
+	 * Returns the row of the lowest cell that might be free for appending.
+	 *
+	 * @return Row of the next free cell.
 	 */
 	public int currentRow() {
-		
-		return currentRow;
-		
+
+		return searchHint / paletteWidth;
+
 	}
 
 	/**
@@ -534,53 +870,41 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 	}
 	
 	/**
-	 * Returns a list representation of the contents of this palette. The elements of this list
-	 * 
-	 * @return List containing the colors of this palette.
+	 * Returns the most recently appended colors of this palette, oldest first.
+	 *
+	 * @param size the most colors to return
+	 * @return List containing up to {@code size} of the newest appended colors.
 	 */
 	public List<ColorPixel> getColorsAsList(int size) {
 
-		int numberPixels = (currentRow * paletteWidth) + currentCol;
 		List<ColorPixel> pixels = new ArrayList<>();
-		
-		int position = (2 + Math.max(numberPixels - 2 - size , 0)) * pixelSizeBytes;
-		int palettePosition = numberPixels * pixelSizeBytes;
-		
-		while(position < palettePosition) {
-			
+		for(int i = Math.max(appendCount - size , 0) ; i < appendCount ; i++) {
+
+			int position = appendLog[i] * pixelSizeBytes;
 			ChannelBuffer color = new ChannelBuffer();
-			for(byte i = 0 ; i < channelsPerPixel ; i++) color.i(i , paletteMemory.get(position++));
+			for(byte j = 0 ; j < channelsPerPixel ; j++) color.i(j , paletteMemory.get(position + j));
 			pixels.add(color);
-			
+
 		}
-		
+
 		return pixels;
-		
+
 	}
 	
 	/**
-	 * Removes the most recently added color from this palette.
-	 * 
-	 * @throws StackUnderflowException if there is no color to remove from this palette.
+	 * Removes the most recently appended color from this palette, freeing its cell.
+	 *
+	 * @throws EmptyStackException if there is no appended color to remove from this palette.
 	 */
 	@RenderThreadOnly public void popRecentColor() {
 		
-		if(currentCol == 0 && currentRow == 0) throw new EmptyStackException();
+		if(appendCount == 0) throw new EmptyStackException();
 
-		//the popped slot leaves the used region, so its color must no longer be found
-		unindexSlot(usedSlots() - 1);
-
-		//step back to the most recently added color first, then clear it
-		if(currentCol == 0) {
-
-			currentCol = (short)(paletteWidth - 1);
-			currentRow--;
-
-		} else currentCol--;
-
-		byte tff = (byte) 0xff;
-		PalettePixel defaultColor = new PalettePixel(tff , tff , tff , tff);
-		put(currentCol , currentRow , defaultColor);
+		int slot = appendLog[--appendCount];
+		int x = slot % paletteWidth , y = slot / paletteWidth;
+		clearCell(x , y);
+		uploadRegion(x , y , 1 , 1);
+		layout.popped(this , slot);
 		
 	}
 	
@@ -710,10 +1034,7 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
 		
 		if(!Engine.isDebug()) throw new IllegalStateException("This method can only be invoked in debug mode.");
 		
- 		File file = CSFolder.getRoot("debug").createFile(
- 			"Palette Dump at " + LocalTime.now().toString().replaceAll(":", "_") , 
- 			null
- 		).asFile();
+ 		File file = CSFolder.getRoot("debug").createFile("Palette Dump at " + LocalTime.now().toString().replaceAll(":", "_")).asFile();
 		
  		try(FileOutputStream writer = new FileOutputStream(file)) {
 

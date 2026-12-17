@@ -21,12 +21,10 @@ import java.nio.IntBuffer;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Objects;
-import java.util.function.Function;
 
 import org.lwjgl.nuklear.NkColor;
 import org.lwjgl.nuklear.NkColorf;
 import org.lwjgl.nuklear.NkContext;
-import org.lwjgl.nuklear.NkPluginFilterI;
 import org.lwjgl.nuklear.NkRect;
 import org.lwjgl.nuklear.NkStyle;
 import org.lwjgl.nuklear.NkStyleButton;
@@ -88,22 +86,16 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 	
 	private NkColorf colorPicker = NkColorf.malloc();
 	private NkColor windowColor;// = NkColor.malloc().set((byte)(255 * .15f) , (byte)(255 * .15f) , (byte)(255 * .15f) , (byte)-1);
+	private final NkColor originalWindowColor;
 	
-	private ByteBuffer redChannelText = memCalloc(4);
-	private IntBuffer redChannelTextLength = memCallocInt(1);
-
-	private ByteBuffer greenChannelText = memCalloc(4);
-	private IntBuffer greenChannelTextLength = memCallocInt(1);
-
-	private ByteBuffer blueChannelText = memCalloc(4);
-	private IntBuffer blueChannelTextLength = memCallocInt(1);
-
-	private ByteBuffer alphaChannelText = memCalloc(4);
-	private IntBuffer alphaChannelTextLength = memCallocInt(1);
+	//a color as RRGGBBAA hex digits, or RRGGBB for an opaque one; one byte more than the digits since Nuklear keeps edits below the maximum
+	private static final int HEX_COLOR_MAX = 9;
+	private ByteBuffer hexColorText = memCalloc(HEX_COLOR_MAX);
+	private IntBuffer hexColorTextLength = memCallocInt(1);
 	
 	private LinkedList<NkColor> UIPaletteColors;
 	
-	private boolean finished = false;
+	private boolean finished = false , cancelled = false;
 	private boolean showingWindowBackgroundColor = false;
 	private ByteBuffer radioButton = memCalloc(1);
 	private ByteBuffer checkbox = memCalloc(1);
@@ -130,14 +122,17 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 		this.windowColor = NkColor.malloc();
 		if(windowBackgroundDefaultColor != null) this.windowColor.set(windowBackgroundDefaultColor);
 		else windowColor.set((byte)(255 * .15f) , (byte)(255 * .15f) , (byte)(255 * .15f) , (byte)-1);
-		
+		//the clear color before the styler opened, put back when it closes or the preview of the background is turned off
+		originalWindowColor = NkColor.malloc().set(windowColor);
+
+		//side by side; both can be moved and resized in case they don't fit the screen
 		modifierUI = new SCUserInterface(nuklear , "UI Customizer" , 550 , 80 , 400 , 730);
-		modifierUI.flags = UI_TITLED|UI_BORDERED;
-		modifierUI.positioner.leftX(550).topY(80).width(400).height(700);
-		
-		viewChangesUI = new SetStyleBeforeBeginUI(nuklear , "Change Viewer" , 955 , 80 , 400 , 730 , customStyle);		
-		modifierUI.positioner.leftX(955).topY(80).width(400).height(730);
-		viewChangesUI.flags = UI_TITLED|UI_BORDERED;
+		modifierUI.flags = UI_TITLED|UI_BORDERED|UI_MOVABLE|UI_SCALABLE;
+		modifierUI.positioner.leftX(550).topY(80).width(400).height(730);
+
+		viewChangesUI = new SetStyleBeforeBeginUI(nuklear , "Change Viewer" , 955 , 80 , 400 , 730 , customStyle , originalStyle);
+		viewChangesUI.positioner.leftX(955).topY(80).width(400).height(730);
+		viewChangesUI.flags = UI_TITLED|UI_BORDERED|UI_MOVABLE|UI_SCALABLE;
 
 		modifierUI.attachedLayout((context) -> {
 			
@@ -150,56 +145,23 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 				nk_layout_row_dynamic(context , 100 , 1);
 				nk_color_pick(context , colorPicker , NK_RGBA);
 				
-				NkPluginFilterI filter = editor.colorInputsAreHex() ? SCNuklear.HEX_FILTER : SCNuklear.DECIMAL_FILTER;
-				
 				nk_layout_row_begin(context , NK_DYNAMIC , 30 , 2);
-				
 				nk_layout_row_push(context , 0.3f);
-				nk_text(context , "Red Channel" , TEXT_LEFT|TEXT_MIDDLE);			
-				nk_layout_row_push(context , 0.7f);			
-				nk_edit_string(context , EDIT_FIELD , redChannelText , redChannelTextLength , 4 , filter);		
+				nk_text(context , "Hex RRGGBBAA" , TEXT_LEFT|TEXT_MIDDLE);
+				nk_layout_row_push(context , 0.7f);
+				nk_edit_string(context , EDIT_FIELD , hexColorText , hexColorTextLength , HEX_COLOR_MAX , SCNuklear.HEX_FILTER);
 				nk_layout_row_end(context);
 				
-				nk_layout_row_begin(context , NK_DYNAMIC , 30 , 2);			
-				nk_layout_row_push(context , 0.3f);
-				nk_text(context , "Green Channel" , TEXT_LEFT|TEXT_MIDDLE);			
-				nk_layout_row_push(context , 0.7f);			
-				nk_edit_string(context , EDIT_FIELD , greenChannelText , greenChannelTextLength , 4 , filter);		
-				nk_layout_row_end(context);
-				
-				nk_layout_row_begin(context , NK_DYNAMIC , 30 , 2);			
-				nk_layout_row_push(context , 0.3f);
-				nk_text(context , "Blue Channel" , TEXT_LEFT|TEXT_MIDDLE);			
-				nk_layout_row_push(context , 0.7f);			
-				nk_edit_string(context , EDIT_FIELD , blueChannelText , blueChannelTextLength , 4 , filter);		
-				nk_layout_row_end(context);
-				
-				nk_layout_row_begin(context , NK_DYNAMIC , 30 , 2);			
-				nk_layout_row_push(context , 0.3f);
-				nk_text(context , "Alpha Channel" , TEXT_LEFT|TEXT_MIDDLE);			
-				nk_layout_row_push(context , 0.7f);			
-				nk_edit_string(context , EDIT_FIELD , alphaChannelText , alphaChannelTextLength , 4 , filter);		
-				nk_layout_row_end(context);
-					
 				nk_layout_row_dynamic(context , 30 , 1);
-				if(nk_button_text(context , "Add Inputs to UI Color Palette")) {
+				if(nk_button_text(context , "Add Hex Color to UI Color Palette")) {
 					
-					if(
-						redChannelTextLength.get(0) > 0 && 
-						greenChannelTextLength.get(0) > 0 && 
-						blueChannelTextLength.get(0) > 0 && 
-						alphaChannelTextLength.get(0) > 0
-					) { 
+					int length = hexColorTextLength.get(0);
+					//six digits are an opaque color, eight include alpha; any other length isn't a color
+					if(length == 6 || length == 8) {
 						
-						Function<String , Integer> parser = editor.colorInputsAreHex() ? 
-							string -> Integer.parseInt(string, 16) : Integer::parseInt;
-						
-						addColorToPalette(
-							parser.apply(memUTF8(redChannelText , redChannelTextLength.get(0))).byteValue(), 
-							parser.apply(memUTF8(greenChannelText , greenChannelTextLength.get(0))).byteValue(), 
-							parser.apply(memUTF8(blueChannelText , blueChannelTextLength.get(0))).byteValue(), 
-							parser.apply(memUTF8(alphaChannelText , alphaChannelTextLength.get(0))).byteValue()
-						);
+						long value = Long.parseLong(memUTF8(hexColorText , length) , 16);
+						if(length == 6) value = (value << 8) | 0xff;
+						addColorToPalette((byte)(value >>> 24) , (byte)(value >>> 16) , (byte)(value >>> 8) , (byte)value);
 					
 					}
 					
@@ -231,12 +193,7 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 				nk_layout_row_dynamic(context , 30 , 1);
 				if(nk_combo_begin_text(context , "Window Background" , NkVec2.malloc(stack).set(modifierUI.positioner.width() , 300))) {
 					
-					boolean changed = colorPick(
-						context, 
-						windowColor, 
-						NkColor.malloc(stack).set((byte)(255 * 0.15f) , (byte)(255 * 0.15f) , (byte)(255 * 0.15f) , (byte)(255 * 1.0f)) ,
-						"Window Background Color"
-					);
+					boolean changed = colorPick(context , windowColor , originalWindowColor , "Window Background Color");
 					
 					if(changed && showingWindowBackgroundColor) setClearColorToSelected();
 										
@@ -695,24 +652,19 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 
 					showingWindowBackgroundColor = !showingWindowBackgroundColor;
 					
-					if(showingWindowBackgroundColor) setClearColorToSelected();
-					else editor.rendererPost(() -> glClearColor(.15f , .15f , .15f , 1.0f));
+					setClearColor(showingWindowBackgroundColor ? windowColor : originalWindowColor);
 					
 				}
 				
 				nk_layout_row_dynamic(context , 24 , 1);
 				nk_text_wrap(context , "Lorem Ipsum Dolor Sit Amet.");
 
+				//right clicking this button opens the contextual menu below
 				nk_layout_row_dynamic(context , 30 , 1);
-				nk_button_text(context , "Lorem Ipsum Dolor Sit Amet.");
-				
-				nk_layout_row_dynamic(context , 30 , 1);
-				if(nk_contextual_begin(
-					context , 
-					UI_TITLED|UI_BORDERED , 
-					nk_vec2(1000, 1000, NkVec2.malloc(stack)) , 
-					nk_rect(0, 0, 100, 100, NkRect.malloc(stack)))
-				) {
+				NkRect contextualTrigger = nk_widget_bounds(context , NkRect.malloc(stack));
+				nk_button_text(context , "Lorem Ipsum Dolor Sit Amet. (Right Click)");
+
+				if(nk_contextual_begin(context , UI_BORDERED , nk_vec2(250 , 100 , NkVec2.malloc(stack)) , contextualTrigger)) {
 		
 					nk_layout_row_dynamic(context , 30 , 1);
 					nk_contextual_item_text(context , "Lorem Ipsum Dolor Sit Amet." , TEXT_MIDDLE);
@@ -802,8 +754,6 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 				}
 				
 				nk_menubar_end(context);
-							
-				context.style().set(originalStyle);
 
 			}
 			
@@ -824,18 +774,29 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 			//deferred because this runs during this UI's own layout, which would then touch freed elements and memory
 			Engine.THE_TEMPORAL.onTrue(() -> true , this::shutDown);
 			onFinish();
+			cancelled = true;
 			finished = true;
 			isOpen = false;
-			openCustomizer = null;			
-			customStyle = null;
-			
+			openCustomizer = null;
+
 		});
 
 	}
 
+	/**
+	 * Returns whether a styler is open, since only one can be at a time.
+	 *
+	 * @return {@code true} if a styler is open.
+	 */
+	public static boolean isOpen() {
+
+		return isOpen;
+
+	}
+
 	public UITheme resultingTheme() {
-		
-		if(customStyle == null) return null;
+
+		if(cancelled || isFreed) return null;
 		NkStyle styleCopy = NkStyle.malloc().set(customStyle);
 		LinkedList<NkColor> paletteCopy = copyList(UIPaletteColors);
 		NkColor windowColorCopy = NkColor.malloc().set(windowColor.r() , windowColor.g() , windowColor.b() , windowColor.a());
@@ -922,11 +883,12 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 		boolean changed = false;
 		
 		//check if previous color is absent
-		if(!UIPaletteColors.stream().anyMatch(x -> x.r() == dest.r() && x.g() == dest.g() && x.b() == dest.b() && x.a() == dest.a())) { 
-			
+		if(!UIPaletteColors.stream().anyMatch(x -> x.r() == dest.r() && x.g() == dest.g() && x.b() == dest.b() && x.a() == dest.a())) {
+
+			//only a change if it wasn't the default already, otherwise this would report a change every frame
+			changed = !fieldWiseEqual(dest , def);
 			dest.set(def);
-			changed = true;
-			
+
 		}
 
 		nk_layout_row_dynamic(context , 24 , 1);
@@ -989,7 +951,7 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 	
 	private float setFloat(NkContext context , float currentFloat , String text) {
 		
-		try(MemoryStack stack = MemoryStack.stackPush()) {
+		try(MemoryStack _ = MemoryStack.stackPush()) {
 			
 			nk_layout_row_dynamic(context , 30 , 1);
 			return nk_propertyf(context , text , -100 , currentFloat , 100 , 0.1f , 0.2f);
@@ -1000,7 +962,7 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 	
 	private void styleItem(NkContext context , NkStyleItem item , NkStyleItem original , String colorPickerText) {
 		
-		try(MemoryStack stack = MemoryStack.stackPush()) {
+		try(MemoryStack _ = MemoryStack.stackPush()) {
 			
 			//TODO
 //			nk_layout_row_dynamic(context , 30 , 3);
@@ -1230,7 +1192,7 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 		nk_layout_row_dynamic(context , 20 , 1);
 		nk_text(context , "Scrollbar Decrease Button" , TEXT_MIDDLE|TEXT_CENTERED);
 
-		buttonDesigner(context, scrollbar.inc_button(), original.inc_button());		
+		buttonDesigner(context, scrollbar.dec_button(), original.dec_button());
 
 		scrollbar.inc_symbol(symbol(context , "Increase Symbol" , scrollbar.inc_symbol()));
 		scrollbar.dec_symbol(symbol(context , "Decrease Symbol" , scrollbar.dec_symbol()));
@@ -1277,9 +1239,12 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 				}
 				
 			} else if(nk_button_color(context , x)) result = x;
-			
+
 		}
-		
+
+		//the last row of swatches was begun but never ended
+		if(!UIPaletteColors.isEmpty()) nk_layout_row_end(context);
+
 		return result;
 		
 	}
@@ -1327,14 +1292,25 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 	}
 	
 	private void setClearColorToSelected() {
-		
-		editor.rendererPost(() -> glClearColor(
-			(float)(Byte.toUnsignedInt(windowColor.r()) / 255f) , 
-			(float)(Byte.toUnsignedInt(windowColor.g()) / 255f) ,
-			(float)(Byte.toUnsignedInt(windowColor.b()) / 255f) , 
-			(float)(Byte.toUnsignedInt(windowColor.a()) / 255f)					
-		));
-		
+
+		setClearColor(windowColor);
+
+	}
+
+	/**
+	 * Sets the window's clear color to {@code color}. The channels are read now, since the render thread may run after {@code color} is
+	 * changed or freed.
+	 */
+	private void setClearColor(NkColor color) {
+
+		float
+			r = Byte.toUnsignedInt(color.r()) / 255f ,
+			g = Byte.toUnsignedInt(color.g()) / 255f ,
+			b = Byte.toUnsignedInt(color.b()) / 255f ,
+			a = Byte.toUnsignedInt(color.a()) / 255f;
+
+		editor.rendererPost(() -> glClearColor(r , g , b , a));
+
 	}
 
 	private boolean fieldWiseEqual(NkColor x , NkColor y) {
@@ -1346,8 +1322,9 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 	@Override public void shutDown() {
 
 		if(isFreed()) return;
-		
-		setClearColorToSelected();
+
+		//the theme isn't applied by closing the styler, so the background goes back to what it was like the rest of the style does
+		setClearColor(originalWindowColor);
 		nuklear.context().style().set(originalStyle);
 		isFreed = true;
 		nuklear.removeUserInterface(modifierUI);
@@ -1358,20 +1335,15 @@ public class UICustomizer extends Dialogue implements SCShutDown {
 		memFree(propertyValue);
 		memFree(stringEditorMemory);
 		memFree(stringEditorMemoryLength);
-		memFree(redChannelText);
-		memFree(redChannelTextLength);
-		memFree(greenChannelText);
-		memFree(greenChannelTextLength);
-		memFree(blueChannelText);
-		memFree(blueChannelTextLength);
-		memFree(alphaChannelText);
-		memFree(alphaChannelTextLength);
+		memFree(hexColorText);
+		memFree(hexColorTextLength);
 		memFree(radioButton);
 		memFree(checkbox);
 		colorPicker.free();
 		originalStyle.free();
 		this.UIPaletteColors.forEach(NkColor::free);
 		windowColor.free();
+		originalWindowColor.free();
 		customStyle.free();
 		
 	}

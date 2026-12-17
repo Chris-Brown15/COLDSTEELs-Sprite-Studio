@@ -5,14 +5,11 @@ import static org.lwjgl.nuklear.Nuklear.nk_text_wrap;
 import static sc.core.ui.SCUIConstants.*;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutionException;
 
-import org.python.core.PyObject;
-import org.python.core.adapter.ClassicPyObjectAdapter;
-import org.python.util.PythonInterpreter;
-
+import cs.csss.editor.JythonScriptExecutor;
+import cs.csss.editor.ScriptType;
 import cs.csss.engine.Engine;
 import cs.csss.misc.files.CSFolder;
 import cs.csss.project.CSSSProject;
@@ -75,8 +72,9 @@ public class ProjectExporterUI extends DroppedFileAcceptingDialogue {
 	 * @param engine the engine
 	 * @param nuklear the Nuklear factory
 	 * @param project the project to export
+	 * @param scripts runs the exporter script, if one is chosen
 	 */
-	public ProjectExporterUI(Engine engine , SCNuklear nuklear , final CSSSProject project) {
+	public ProjectExporterUI(Engine engine , SCNuklear nuklear , final CSSSProject project , JythonScriptExecutor scripts) {
 	
 		int[] windowSize = engine.windowSize();
 		SCUserInterface ui = new SCUserInterface(
@@ -118,7 +116,7 @@ public class ProjectExporterUI extends DroppedFileAcceptingDialogue {
 				
 		exportPalette = ui.new SCDynamicRow(25).new SCCheckBox("Export Palettes" , false , () -> {});
 		exportHiddenLayers = ui.new SCDynamicRow(25).new SCCheckBox("Export Hidden Layers" , false , () -> {});
-		exportNonVisualLayers = ui.new SCDynamicRow(25).new SCCheckBox("Export Nonvisual Layers" , false , () -> {});
+		exportNonVisualLayers = ui.new SCDynamicRow(25).new SCCheckBox("Export NVQ Data (.nvq)" , false , () -> {});
 		hideCheckeredBackground = ui.new SCDynamicRow(25).new SCCheckBox("Hide Checkered Background" , false , () -> {});
 		exportAnimationFiles = ui.new SCDynamicRow(25).new SCCheckBox("Export Animation Files" , false , () -> {});
 		powerOfTwoSizes = ui.new SCDynamicRow(25).new SCCheckBox("Power Of Two Sizes" , false , () -> {});
@@ -159,43 +157,21 @@ public class ProjectExporterUI extends DroppedFileAcceptingDialogue {
 		SCText text = scriptRow.new SCText(() -> "(" + new File(scriptPath).getName() + ")");
 		text.doLayout = () -> scriptPath != null;
 		
-		ui.attachedLayout((context) -> {
+		ui.attachedLayout((_) -> {
 			
 			if(scriptPath == null) doExportScript.uncheck();
 			
 		});
 		
-		scriptRow.new SCButton("Select" , () -> engine.startSelectScriptMenu("exporters" , file -> {
+		scriptRow.new SCButton("Select" , () -> engine.startSelectScriptMenu(ScriptType.EXPORTER.associatedFolderName , file -> {
 			
+			//a script that can't be used was reported, and isn't chosen
+			ExportCallback export = scripts.exporter(file);
+			if(export == null) return;
+
 			scriptPath = file.getAbsolutePath();
-			String filename = file.getName();
-			
-			exporters.add(new ExportCallbackAndName((filepath , data , width , height , channels) -> {
-				
-				try(PythonInterpreter python = new PythonInterpreter()) {
-					
-					try {
-						
-						python.execfile(new FileInputStream(file));
-						PyObject export = python.get("export");
-						ClassicPyObjectAdapter adapter = new ClassicPyObjectAdapter();
-						export.__call__(new PyObject[] {
-							adapter.adapt(filepath) , 
-							adapter.adapt(data) , 
-							adapter.adapt(width) , 
-							adapter.adapt(height) , 
-							adapter.adapt(channels)
-						});
-						
-					} catch (Exception e) {
-					
-						e.printStackTrace();
-					
-					}
-					
-				}
-				
-			} , filename.substring(0 , filename.length() - 3)));
+			//no extension is added to the path a script receives, since the script chooses its own
+			exporters.add(new ExportCallbackAndName(export , ""));
 
 		}));
 		

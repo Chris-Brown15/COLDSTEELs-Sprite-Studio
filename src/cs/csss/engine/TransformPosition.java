@@ -12,7 +12,7 @@ public class TransformPosition extends Position {
 	/**
 	 * Creates a transform position.
 	 * 
-	 * @param positions — position array
+	 * @param positions â€” position array
 	 */
 	public TransformPosition(float[] positions) {
 

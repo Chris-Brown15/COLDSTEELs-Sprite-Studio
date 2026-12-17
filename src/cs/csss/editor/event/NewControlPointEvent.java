@@ -7,7 +7,7 @@ import java.util.Objects;
 
 import org.joml.Vector2f;
 
-import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.project.Artboard;
 
 /**
@@ -16,7 +16,7 @@ import cs.csss.project.Artboard;
 public class NewControlPointEvent extends CSSSEvent {
 
 	private final Artboard artboard;
-	private final BezierLine line;
+	private final PointLine line;
 	private final int x , y;
 	private Vector2f vector;
 	
@@ -29,7 +29,7 @@ public class NewControlPointEvent extends CSSSEvent {
 	 * @param y y axis artboard coordinate for the new control point
 	 * @throws NullPointerException if {@code artboard} or {@code line} is <code>null</code>.
 	 */
-	public NewControlPointEvent(Artboard artboard , BezierLine line , int x , int y) {
+	public NewControlPointEvent(Artboard artboard , PointLine line , int x , int y) {
 
 		super(true , false);
 		this.artboard = Objects.requireNonNull(artboard);

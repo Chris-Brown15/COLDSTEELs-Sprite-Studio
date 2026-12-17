@@ -67,7 +67,18 @@ public class Control {
 		SELECTION_AREA_UP = new Control("Move Selection Area Up" , "Moves the selection area box up." , GLFW_KEY_UP) ,
 		SELECTION_AREA_DOWN = new Control("Move Selection Area Down" , "Moves the selection area box up." , GLFW_KEY_DOWN) ,
 		SELECTION_AREA_LEFT = new Control("Move Selection Area Left" , "Moves the selection area box up." , GLFW_KEY_LEFT) ,
-		SELECTION_AREA_RIGHT = new Control("Move Selection Area Right" , "Moves the selection area box up." , GLFW_KEY_RIGHT)
+		SELECTION_AREA_RIGHT = new Control("Move Selection Area Right" , "Moves the selection area box up." , GLFW_KEY_RIGHT) ,
+		SELECTION_DELETE = new Control("Delete Selection" , "Deletes the contents of the selected area." , GLFW_KEY_DELETE) ,
+		SELECTION_CANCEL = new Control(
+			"Cancel Selection" ,
+			"Cancels a floating paste, move, scale or rotate, or clears the selection if none is happening." ,
+			GLFW_KEY_ESCAPE
+		) ,
+		PICK_PALETTE_CELL = new Control(
+			"Pick Palette Cell" ,
+			"Held while clicking a pixel with the painter's palette showing, picks the palette cell the pixel uses." ,
+			GLFW_KEY_LEFT_ALT
+		)
 		;
 
 	/**

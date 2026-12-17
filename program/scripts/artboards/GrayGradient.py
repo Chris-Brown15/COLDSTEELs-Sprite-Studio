@@ -1,56 +1,51 @@
+'''
+Fills the active layer of the artboard with a gray gradient, dark at the bottom left and light at the top right. Undoable.
+'''
 from cs.csss.utils import ScriptingUtils2
+from cs.csss.editor.event import CSSSEvent
+
+scriptApiVersion = 1
 
 def GrayGradient(artboard , editor):
-	return GrayGradientEvent(artboard , editor)
+	return GrayGradientEvent(artboard)
 
-isRenderEvent = True
-isTransientEvent = False
-takesArguments = False
+def opaque(channels , red , green , blue):
+	'''Returns the channel bytes of an opaque color, given as 0 to 255, for a project of 1 (gray), 2 (gray, alpha), 3 (RGB) or 4 (RGBA)
+	channels.'''
+	values = ScriptingUtils2.bytes(channels)
+	if channels <= 2:
+		values[0] = ScriptingUtils2.doubleToByte(float(red + green + blue) / 3.0)
+	else:
+		values[0] = ScriptingUtils2.doubleToByte(float(red))
+		values[1] = ScriptingUtils2.doubleToByte(float(green))
+		values[2] = ScriptingUtils2.doubleToByte(float(blue))
+	#2 and 4 channel projects have alpha in their last channel
+	if channels % 2 == 0:
+		values[channels - 1] = -1
+	return values
 
-class GrayGradientEvent:
-	def __init__(self , artboard , editor):		
+class GrayGradientEvent(CSSSEvent):
+	def __init__(self , artboard):
+		#it changes pixels, so it runs on the render thread, and it can be undone
+		super(GrayGradientEvent , self).__init__(True , False)
 		self.artboard = artboard
-		self.editor = editor
+		self.previousContents = None
 
 	def _do(self):
-		row = 0
-		col = 0
 		artboard = self.artboard
-		height = artboard.height()
 		width = artboard.width()
-		length = artboard.activeLayerChannelsPerPixel()
+		height = artboard.height()
+		#remember the active layer's pixels the first time, so undo can put them back; None marks an empty position
+		if self.previousContents == None:
+			self.previousContents = artboard.getRegionOfLayerPixels(0 , 0 , width , height)
 
-		colorArray = ScriptingUtils2.bytes(length)
-		#sets the last byte to 255
-		#TODO: do programmatically to acommodate different number of channels pixels
-		colorArray[length - 1] = -1
-
-		channelValue = 0
-		channelValueAsByte = 0 
-
-		while row < height:
-
-			heightwisePercentage = float(row) / float(height)
-
-			while col < width:
-
-				widthwisePercentage = float(col) / float(width)
-				channelValue = (widthwisePercentage * 127) + (heightwisePercentage * 128)
-				channelValueAsByte = ScriptingUtils2.doubleToByte(channelValue)
-
-				#sets the values of the array to the value of the pixel at the current position
-				#TODO: do programmatically to acommodate different number of channels pixels
-				i = 0
-				while i < length -1:
-					colorArray[i] = channelValueAsByte
-					i = i + 1
-
-				pixelColor = artboard.createPalettePixel(colorArray)
-				artboard.putColorInImage(col , row , 1 , 1 , pixelColor)
-				col = col + 1
-
-			col = 0
-			row = row + 1
+		channels = artboard.activeLayerChannelsPerPixel()
+		for row in range(height):
+			for col in range(width):
+				value = (float(col) / width * 127.0) + (float(row) / height * 128.0)
+				pixel = artboard.createPalettePixel(opaque(channels , value , value , value))
+				artboard.putColorInImage(col , row , 1 , 1 , pixel)
 
 	def undo(self):
-		self.artboard.setToCheckeredBackground()
+		#replace puts the old pixels back into the active layer, removes the ones that were empty, then redraws the artboard
+		self.artboard.replace(0 , 0 , self.artboard.width() , self.artboard.height() , self.previousContents)

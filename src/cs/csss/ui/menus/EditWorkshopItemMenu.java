@@ -1,5 +1,5 @@
 /**
- * 
+ *
  */
 package cs.csss.ui.menus;
 
@@ -13,14 +13,20 @@ import java.util.Collection;
 
 import org.lwjgl.system.MemoryStack;
 
-import com.codedisaster.steamworks.SteamRemoteStorage;
+import com.codedisaster.steamworks.SteamPublishedFileID;
 import com.codedisaster.steamworks.SteamFriends.OverlayToWebPageMode;
 import com.codedisaster.steamworks.SteamRemoteStorage.PublishedFileVisibility;
+import com.codedisaster.steamworks.SteamUGCDetails;
 
+import cs.csss.annotation.Nullable;
+import cs.csss.editor.JythonScriptExecutor;
+import cs.csss.editor.ScriptApi;
 import cs.csss.editor.ScriptType;
 import cs.csss.engine.Engine;
 import cs.csss.misc.files.CSFile;
 import cs.csss.misc.files.CSFolder;
+import cs.csss.steamworks.WorkshopItemData;
+import cs.csss.steamworks.WorkshopUploadHelper;
 import cs.csss.ui.utils.UIUtils;
 import cs.ext.steamworks.Friends;
 import cs.ext.steamworks.UGC;
@@ -35,168 +41,156 @@ import sc.core.ui.SCNuklear;
 
 /**
  * Contains common UI elements for creating and updating a Workshop item.
+ * <p>
+ * 	The type and visibility radios show the {@link #type} and {@link #visibility} fields, so setting a field also sets its radios. A script
+ * 	is checked with the script executor before the menu finishes, so a script that can't run isn't uploaded.
+ * </p>
  */
 abstract class EditWorkshopItemMenu extends DroppedFileAcceptingDialogue {
-	
-	protected static final int numberOfTypesOfItemsToUpload = 7 , numberOfVisibilityOptions = 3;
-	
+
+	protected static final int numberOfTypesOfItemsToUpload = 4 , numberOfVisibilityOptions = 3;
+
 	protected SCTextEditor nameInput , descriptionEditor;
 
 	protected SCRadio[] scriptTypeRadios , visibilityOptions;
 
 	protected String name , description , scriptFilePath , previewImageFilePath = null , uiFileName = null;
-	
-	protected SCRadio visibilityType;
 
 	protected ScriptType type = null;
-	
-	protected SteamRemoteStorage.PublishedFileVisibility visibility = SteamRemoteStorage.PublishedFileVisibility.Public;
+
+	protected PublishedFileVisibility visibility = null;
 
 	protected final SCUserInterface ui;
 
 	private final SCNuklear nuklear;
-	
+
 	private final Friends friends;
-	
+
+	private final JythonScriptExecutor scripts;
+
 	private boolean inputNameMatchesExisting;
-	
-	private final String[] existingNames;
-	
-	protected final boolean preventExistingNames; 
-	
-	EditWorkshopItemMenu(SCNuklear nuklear , Friends friends , float width , float height , boolean preventExistingNames) {
-		
+
+	EditWorkshopItemMenu(SCNuklear nuklear , Friends friends , JythonScriptExecutor scripts , float width , float height) {
+
 		this.nuklear = nuklear;
 		this.friends = friends;
+		this.scripts = scripts;
 		ui = new SCUserInterface(nuklear , "Workshop Item Upload" , .5f - (width / 2) , .5f - (height / 2) , width , height);
 		ui.flags = UI_TITLED|UI_BORDERED;
 
-		CSFolder workshop = CSFolder.getRoot("program").getOrCreateSubdirectory("workshop");
-		existingNames = workshop.getOrCreateSubdirectory("creations").asFile().list();
-		this.preventExistingNames = preventExistingNames;
-				
-		
 	}
+
+	/**
+	 * Returns the ID of the item being edited, whose own title doesn't count as taken.
+	 *
+	 * @return ID of the item being edited, or {@code null} if a new item is being made.
+	 */
+	protected abstract SteamPublishedFileID editedItemID();
 
 	protected void createNameInput() {
 
 		SCDynamicRow nameInputRow = ui.new SCDynamicRow();
 		nameInputRow.new SCText("Workshop Item Name:" , TEXT_LEFT|TEXT_MIDDLE);
 		nameInput = nameInputRow.new SCTextEditor(UGC.PUBLISHED_DOCUMENT_TITLE_MAX , SCNuklear.NO_FILTER);
-		
-		if(!preventExistingNames) return;
-		
-		//hack to ensure the nameInput does not match any existing name
-		ui.attachedLayout((context) -> {
-			
+
+		//checked each frame, since the query for the user's items may finish after the menu opens
+		ui.attachedLayout((_) -> {
+
 			name = nameInput.toString();
-			for(String x : existingNames) if(x.equals(name)) { 
-				
-				inputNameMatchesExisting = true;
-				return;
-				
-			}
-			
-			inputNameMatchesExisting = false;
-			
+			inputNameMatchesExisting = nameTaken(name);
+
 		});
-		
+
 		SCDynamicRow warning = ui.new SCDynamicRow();
 		warning.doLayout = () -> inputNameMatchesExisting;
 		warning.new SCText(
-			() -> name + " already names a workshop item." , 
-			TEXT_LEFT|TEXT_CENTERED , 
-			(byte)0xaa , 
-			(byte)0xaa , 
-			(byte)0x0 , 
+			() -> name + " already names one of your Workshop items." ,
+			TEXT_LEFT|TEXT_CENTERED ,
+			(byte)0xaa ,
+			(byte)0xaa ,
+			(byte)0x0 ,
 			(byte)0xff
 		);
-		
+
 	}
-	
+
 	protected void createDescriptionInput() {
-		
+
 		ui.new SCDynamicRow(20).new SCText("Workshop Item Description:" , TEXT_LEFT|TEXT_MIDDLE);
-		descriptionEditor = ui.new SCDynamicRow(175).new SCTextEditor(UGC.PUBLISHED_DOCUMENT_DESCRIPTION_MAX , SCNuklear.NO_FILTER); 
+		descriptionEditor = ui.new SCDynamicRow(175).new SCTextEditor(UGC.PUBLISHED_DOCUMENT_DESCRIPTION_MAX , SCNuklear.NO_FILTER);
 		descriptionEditor.flags |= EDIT_MULTILINE;
-		
+
 	}
-	
-	protected void createPreviewImageMessage() {
+
+	protected void createPreviewImageMessage(String withoutImage) {
 
 		SCDynamicRow previewImageMessageRow = ui.new SCDynamicRow(20);
 		previewImageMessageRow.new SCText(
-			() -> uiFileName != null ? uiFileName : "Drag a PNG into the window to set it as the preview image." , 
+			() -> uiFileName != null ? "Preview Image: " + uiFileName : withoutImage ,
 			TEXT_LEFT|TEXT_MIDDLE ,
-			(byte)0x0 , 
-			(byte)0x79 , 
-			(byte)0x0 , 
+			(byte)0x0 ,
+			(byte)0x79 ,
+			(byte)0x0 ,
 			(byte)0xff
 		);
-				
+
 	}
-	
+
 	protected void createScriptSelect() {
 
 		SCDynamicRow groupsRow = ui.new SCDynamicRow(34 + (numberOfTypesOfItemsToUpload * 26));
 		SCGroup radiosGroup = groupsRow.new SCGroup("Type of Script:");
 		radiosGroup.ui.flags |= UI_TITLED|UI_UNSCROLLABLE;
-			
+
 		scriptTypeRadios = new SCRadio[numberOfTypesOfItemsToUpload];
-		scriptTypeRadios[0] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Artboard Script" , false , () -> type = ScriptType.ARTBOARD);
-		scriptTypeRadios[5] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Project Script" , false , () -> type = ScriptType.PROJECT);
-		scriptTypeRadios[1] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Simple Brush Script" , false , () -> type = ScriptType.SIMPLE);
-		scriptTypeRadios[2] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Modifying Brush Script" , false , () -> type = ScriptType.MODIFYING);
-		scriptTypeRadios[3] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Selecting Brush Script" , false , () -> type = ScriptType.SELECTING);
-		scriptTypeRadios[4] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Exporter Script" , false , () -> type = ScriptType.EXPORTER);
-		scriptTypeRadios[6] = radiosGroup.ui.new SCDynamicRow(20).new SCRadio("Palette Script" , false , () -> type = ScriptType.PALETTE);
-				
+		scriptTypeRadios[0] = typeRadio(radiosGroup , "Artboard Script" , ScriptType.ARTBOARD);
+		scriptTypeRadios[1] = typeRadio(radiosGroup , "Project Script" , ScriptType.PROJECT);
+		scriptTypeRadios[2] = typeRadio(radiosGroup , "Brush Script" , ScriptType.BRUSH);
+		scriptTypeRadios[3] = typeRadio(radiosGroup , "Exporter Script" , ScriptType.EXPORTER);
+
 		SCRadio.groupAll(scriptTypeRadios);
-		
+
 		SCGroup selectScriptGroup = groupsRow.new SCGroup("Uploadable Scripts");
 		selectScriptGroup.ui.flags |= UI_TITLED;
 		selectScriptGroup.ui.attachedLayout((context) -> {
 
 			if(type == null) return;
-			CSFolder containingFolder = CSFolder.getRoot("program").getSubdirectory("scripts").getOrCreateSubdirectory(type.associatedFolderName);
+			CSFolder containingFolder = CSFolder.getRoot("program").getOrCreateSubdirectory("scripts").getOrCreateSubdirectory(
+				type.associatedFolderName
+			);
+
 			Collection<CSFile> files = containingFolder.files();
 			files.stream()
-				.filter(file -> !Engine.isReservedScriptName(file.name()))
-				//TODO: also filter out elements that the user is subscribed to, i.e., things they didnt create 
+				.filter(file -> file.name().endsWith(".py") && !Engine.isReservedScriptName(file.name()))
 				.forEach(file -> {
-				
+
 					try(MemoryStack stack = MemoryStack.stackPush()) {
-						
+
 						nk_layout_row_dynamic(context , 20 , 1);
-						if(nk_selectable_text(
-							context , 
-							file.name() , 
-							TEXT_LEFT|TEXT_MIDDLE , 
-							toByte(stack , scriptFilePath != null && scriptFilePath.equals(file.getRealPath())))
-						) { 
-							
-						if(scriptFilePath == null) scriptFilePath = file.getRealPath();
-						//deselects
-						else scriptFilePath = null;
-							
+						boolean selected = scriptFilePath != null && scriptFilePath.equals(file.getRealPath());
+						//clicking the selected script deselects it, clicking another selects that one
+						if(nk_selectable_text(context , file.name() , TEXT_LEFT|TEXT_MIDDLE , toByte(stack , selected))) {
+
+							scriptFilePath = selected ? null : file.getRealPath();
+
+						}
+
 					}
-					
-				}
-					
-			});
-			
+
+				});
+
 		});
-		
+
 	}
-	
+
 	protected void createVisibilitySelection() {
 
 		ui.new SCDynamicRow(20).new SCText("Visibility:" , TEXT_LEFT|TEXT_MIDDLE);
-		visibilityOptions = new SCRadio[numberOfVisibilityOptions];		
-		visibilityOptions[0] = ui.new SCDynamicRow(20).new SCRadio("Public" , true , () -> visibility = PublishedFileVisibility.Public);		
-		visibilityOptions[1] = ui.new SCDynamicRow(20).new SCRadio("Friends" , false , () -> visibility = PublishedFileVisibility.FriendsOnly);		
-		visibilityOptions[2] = ui.new SCDynamicRow(20).new SCRadio("Private" , false , () -> visibility = PublishedFileVisibility.Private);
-		
+		visibilityOptions = new SCRadio[numberOfVisibilityOptions];
+		visibilityOptions[0] = visibilityRadio("Public" , PublishedFileVisibility.Public);
+		visibilityOptions[1] = visibilityRadio("Friends" , PublishedFileVisibility.FriendsOnly);
+		visibilityOptions[2] = visibilityRadio("Private" , PublishedFileVisibility.Private);
+
 		SCRadio.groupAll(visibilityOptions);
 
 		//visibility tooltips
@@ -205,153 +199,193 @@ abstract class EditWorkshopItemMenu extends DroppedFileAcceptingDialogue {
 		UIUtils.toolTip(visibilityOptions[2], "This item is \"only visible to the creator...\"");
 
 	}
-	
+
 	protected void createWorkshopLegalAgreementButton() {
 
 		SCDynamicRow workshopLegalAgreementAcceptRow = ui.new SCDynamicRow(20);
 		SCExtendedText agreeText = workshopLegalAgreementAcceptRow.new SCExtendedText(
 			"By submitting this item, you agree to the [WLA]."
 		);
-		
+
 		agreeText.colorLast("[WLA].", 0x5555ffff);
 		agreeText.changeLastButtonStatus("[WLA]." , () -> {
 
 			friends.activateGameOverlayToWebPage("https://steamcommunity.com/sharedfiles/workshoplegalagreement", OverlayToWebPageMode.Default);
-						
+
 		});
-		
+
 	}
 
+	/**
+	 * Returns whether every field is filled in validly and the chosen script can run, the reason having been reported if not.
+	 *
+	 * @return Whether this menu can finish.
+	 */
 	protected boolean tryFinish() {
-		
-		if(preventExistingNames && inputNameMatchesExisting) return false;
-		
+
 		name = nameInput.toString();
-		if(name.equals("")) return false;
+		if(name.isBlank() || nameTaken(name)) return false;
 		description = descriptionEditor.toString();
-		if(description.equals("")) return false;
-		
-		if(type == null) return false;
-				
-		visibilityType = null;
-		for(SCRadio x : visibilityOptions) if(x.checked()) visibilityType = x;
-		if(visibilityType == null) return false;
-		
-		if(scriptFilePath == null) return false;
-		
-		return true;
-		
+		if(description.isBlank()) return false;
+
+		if(type == null || visibility == null || scriptFilePath == null) return false;
+
+		//reports why through ScriptErrors, which the editor shows as a notification
+		return scripts.validate(new File(scriptFilePath) , type);
+
 	}
-	
+
+	/**
+	 * Returns the data of the upload this menu describes, valid after {@link #tryFinish()} returned {@code true}.
+	 *
+	 * @param ID ID of the item being updated, or {@code null} for a new item
+	 * @param changeNote change note of an update, or {@code null}
+	 * @return The upload's data.
+	 */
+	protected WorkshopItemData itemData(@Nullable SteamPublishedFileID ID , @Nullable String changeNote) {
+
+		return new WorkshopItemData(ID , name , description , type , visibility , tags() , scriptFilePath , previewImageFilePath , changeNote);
+
+	}
+
 	/**
 	 * Returns the name the user input in the item name field.
-	 * 
+	 *
 	 * @return The name the user input in the item name field.
 	 */
 	public String name() {
-		
+
 		return name;
-		
+
 	}
 
 	/**
 	 * Returns the description the user input in the item name field.
-	 * 
+	 *
 	 * @return The description the user input in the item name field.
 	 */
 	public String description() {
-		
+
 		return description;
-		
+
 	}
-	
+
 	/**
 	 * Returns the type of script the user selected.
-	 * 
+	 *
 	 * @return The type of script the user selected.
 	 */
 	public ScriptType scriptType() {
-		
+
 		return type;
-		
+
 	}
-	
+
 	/**
 	 * Returns the visibility value of the workshop item.
-	 * 
+	 *
 	 * @return The visibility value of the workshop item.
 	 */
-	public SteamRemoteStorage.PublishedFileVisibility visibility() {
-		
+	public PublishedFileVisibility visibility() {
+
 		return visibility;
-		
+
 	}
-	
+
 	/**
 	 * Returns the file path to the preview image for the workshop item.
-	 * 
+	 *
 	 * @return File path to the preview image for the workshop item.
 	 */
 	public String previewFilePath() {
-		
+
 		return previewImageFilePath;
-		
+
 	}
-	
+
 	/**
 	 * Returns the file path the script to upload is located at.
-	 * 
+	 *
 	 * @return File path the script to upload is located at.
 	 */
 	public String scriptFilePath() {
-		
+
 		return scriptFilePath;
-		
+
 	}
-	
+
 	/**
-	 * Returns the list of tags the user has added to the item.
-	 * 
-	 * @return Array of strings mapping to the tags the user has added to their item.
+	 * Returns the tags of the item: its script type, {@code Script}, and the scripting API version.
+	 *
+	 * @return Array of the item's tags.
 	 */
 	public String[] tags() {
-		
-		String[] asStrings = new String[2];
-		asStrings[0] = type.asTagName();
-		asStrings[asStrings.length - 1] = "Script";
-		return asStrings;
-		
+
+		return new String[] {type.asTagName() , "Script" , ScriptApi.VERSION_TAG};
+
 	}
-	
+
 	@Override public void onFinish() {
-		
+
 		super.onFinish();
 		nuklear.removeUserInterface(ui);
 		//deferred because this may run during the UI's own layout, which would then touch freed elements
 		Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
-		
+
 	}
-	
+
 	@Override public void acceptDroppedFilePath(String... filepaths) {
 
 		defaultAcceptDroppedFilePath(filepaths);
 
 		String path = filepaths[0];
-		if(!path.endsWith("png")) return;
+		if(!path.toLowerCase().endsWith(".png")) return;
 		try {
-			
+
 			SCPNG loadedPNG = new SCPNG(path);
 			loadedPNG.shutDown();
-			
+
 		} catch(Exception e ) {
-			
+
 			if(Engine.isDebug()) e.printStackTrace();
 			return;
 		}
-		
-		previewImageFilePath = path;		
+
+		previewImageFilePath = path;
 		uiFileName = new File(path).getName();
-				
+
+	}
+
+	/*
+	 * Whether name is the title of one of the user's items other than the one being edited. Allocates nothing, since it runs each frame.
+	 */
+	private boolean nameTaken(String name) {
+
+		SteamUGCDetails[] items = WorkshopUploadHelper.lastQueryForCreations();
+		if(items == null) return false;
+
+		SteamPublishedFileID edited = editedItemID();
+		for(SteamUGCDetails x : items) if(x.getTitle().equals(name) && !x.getPublishedFileID().equals(edited)) return true;
+		return false;
+
+	}
+
+	private SCRadio typeRadio(SCGroup group , String text , ScriptType radioType) {
+
+		return group.ui.new SCDynamicRow(20).new SCRadio(text , () -> type == radioType , () -> {
+
+			//a script from another type's folder isn't of the new type
+			if(type != radioType) scriptFilePath = null;
+			type = radioType;
+
+		});
+
+	}
+
+	private SCRadio visibilityRadio(String text , PublishedFileVisibility radioVisibility) {
+
+		return ui.new SCDynamicRow(20).new SCRadio(text , () -> visibility == radioVisibility , () -> visibility = radioVisibility);
+
 	}
 
 }

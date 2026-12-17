@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>classic script bundle test</title>
+<script src="../dist/steels-sprites.iife.js"></script>
+</head>
+<body>
+<pre id="log"></pre>
+<p id="result">running</p>
+<steels-sprite id="axe" src="../example/axe-spin/Axe Spin 2.ctsa" image="../example/axe-spin/Axe Spin 3.png" scale="2"></steels-sprite>
+<script>
+	//the classic script build, as a site would use it with one <script src> and no modules
+	(async function() {
+
+		const log = document.getElementById("log");
+		let checks = 0 , failures = 0;
+		const check = (condition , what) => { checks++; if(!condition) { failures++; log.textContent += "FAIL: " + what + "\n"; } };
+
+		check(typeof STEELsSprites === "object" && typeof STEELsSprites.readCTSA === "function" , "window.STEELsSprites exists");
+		check(customElements.get("steels-sprite") !== undefined , "the bundle defined steels-sprite");
+
+		const axe = document.getElementById("axe");
+		const frames = [];
+		axe.addEventListener("frame" , event => frames.push(event.detail.index));
+		const deadline = performance.now() + 3000;
+		while(frames.length < 3 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve , 20));
+		check(axe.animation && axe.animation.frames.length === 8 , "the sprite in the markup loaded");
+		check(frames.length >= 3 , "and plays: " + frames.join(" "));
+
+		const response = await fetch("../example/axe-spin/Axe Spin 2.ctsa");
+		check(STEELsSprites.readCTSA(await response.arrayBuffer()).name === "Axe Spin 2" , "readCTSA from the bundle");
+
+		const result = failures === 0 ? "PASS " + checks + " checks" : "FAIL " + failures + " of " + checks + " checks";
+		document.getElementById("result").textContent = result;
+		document.title = result;
+
+	})();
+</script>
+</body>
+</html>

@@ -8,13 +8,14 @@ import java.util.Objects;
 import cs.csss.editor.shape.Shape;
 import cs.csss.project.Artboard;
 import cs.csss.project.Layer;
-import sc.core.SCShutDown;
 
 /**
- * Event representing transferring a shape from the shape brush to the active layer of the current artboard.
+ * Event representing transferring a shape from the shape brush to the active layer of the current artboard. The shape was added to the
+ * layer and drawn while it was dragged out, so doing this the first time changes nothing; undoing takes the shape out of its layer.
  */
-public class TransferShapeEvent extends CSSSEvent implements SCShutDown {
+public class TransferShapeEvent extends CSSSEvent {
 
+	private final Artboard artboard;
 	private final Layer destination;
 	private final Shape shape;
 	private boolean in = true;
@@ -26,39 +27,36 @@ public class TransferShapeEvent extends CSSSEvent implements SCShutDown {
 	 */
 	public TransferShapeEvent(Artboard transferTo , Shape shape) {
 		
-		//marked as render event so shutDown() works correctly
 		super(true , false);
-		Objects.requireNonNull(transferTo);
-		Objects.requireNonNull(shape);
+		artboard = Objects.requireNonNull(transferTo);
 		destination = transferTo.activeLayer();
-		this.shape = shape;
+		this.shape = Objects.requireNonNull(shape);
 		
 	}
 
 	@Override public void _do() {
 
-		if(!in) destination.addShape(shape);
+		if(!in) {
+			
+			destination.addShape(shape);
+			shape.reapply(artboard , destination);
+			
+		}
+		
 		in = true;
 		
 	}
 
 	@Override public void undo() {
 
-		if(in) destination.removeShape(shape);
+		if(in) {
+			
+			shape.withdraw(artboard , destination);
+			destination.removeShape(shape);
+			
+		}
+		
 		in = false;
-
-	}
-
-	@Override public void shutDown() {
-
-		if(!in) shape.shutDown();
-		
-		
-	}
-
-	@Override public boolean isFreed() {
-
-		return shape.isFreed();
 		
 	}
 

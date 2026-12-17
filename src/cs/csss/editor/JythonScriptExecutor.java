@@ -2,496 +2,412 @@
  * Copyright 2025, All Rights Reserved.
  * ————————————————————————————————————
  * This file and any accompanying files
- * belong to STEEL Softworks, LLC. Do 
- * not distribute these files without 
- * permission from Chris Brown, owner 
- * of STEEL Softworks, at 
+ * belong to STEEL Softworks, LLC. Do
+ * not distribute these files without
+ * permission from Chris Brown, owner
+ * of STEEL Softworks, at
  * chris@steelsoftworks.net
  * ————————————————————————————————————
  */
 package cs.csss.editor;
 
 import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.FileReader;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.BiFunction;
 
-import org.python.core.PyCode;
+import org.python.core.Py;
 import org.python.core.PyObject;
-import org.python.core.adapter.ClassicPyObjectAdapter;
 import org.python.util.PythonInterpreter;
 
 import cs.csss.editor.brush.CSSSBrush;
-import cs.csss.editor.brush.CSSSModifyingBrush;
-import cs.csss.editor.brush.CSSSSelectingBrush;
 import cs.csss.editor.event.CSSSEvent;
-import cs.csss.editor.event.NOPEvent;
-import cs.csss.editor.event.RunScriptEvent2;
-import cs.csss.editor.palette.ColorPalette;
-import cs.csss.editor.palette.PaletteScriptMeta;
-import cs.csss.engine.Engine;
+import cs.csss.editor.event.ScriptEvent;
 import cs.csss.engine.Logging;
-import cs.csss.misc.utils.MiscUtils;
+import cs.csss.project.Artboard;
+import cs.csss.project.CSSSProject;
+import cs.csss.project.io.ExportCallback;
+import sc.core.SCShutDown;
 
 /**
- * Class that uses Jython to invoke scripts. Instances of this class handle registering, compilation, execution, and hot-reloading of scripts 
- * implemented in Python for Sprite Studio. In general, a script must be registered by a file it is implemented in. Then it can provide either a 
- * {@link CSSSEvent} implementation or a {@link CSSSBrush} implementation. 
+ * Runs Python scripts through Jython. Scripts call Sprite Studio's Java classes directly; this class loads them, checks their
+ * {@linkplain ScriptApi#VERSION API version}, calls the function named after their file, and makes sure their errors are
+ * {@linkplain ScriptErrors reported} rather than stopping Sprite Studio.
+ * <p>
+ * A script is run once when loaded, and its interpreter is kept, so module level state lasts until the file changes. A script is loaded
+ * again whenever its file's modification time changes, so edits take effect on the next run. Scripts are kept by absolute path, because a
+ * local script and a Steam Workshop script may share a file name.
+ * </p>
+ * <p>
+ * The script types and what their function receives and returns are described by the example scripts in {@code program/scripts}:
+ * </p>
+ * <ul>
+ * 	<li><b>Artboard scripts</b> receive {@code (artboard , editor)}, plus a list of the typed arguments if {@code takesArguments} is
+ * 		{@code True}, and return a {@link CSSSEvent}.</li>
+ * 	<li><b>Project scripts</b> receive {@code (project , editor)} and return a {@code CSSSEvent}.</li>
+ * 	<li><b>Brushes</b> receive {@code (tooltip , stateful)} and return a {@link CSSSBrush} or
+ * 		{@link cs.csss.editor.brush.CSSSModifyingBrush CSSSModifyingBrush}.</li>
+ * 	<li><b>Exporters</b> define {@code export(filepath , pixelData , width , height , channels)}.</li>
+ * </ul>
  */
-public class JythonScriptExecutor {
+public class JythonScriptExecutor implements SCShutDown {
 
-	//hashmaps for each type of script
-	private final HashMap<String , EventAndCode> 
-		artboardScripts = new HashMap<>() ,
-		projectScripts = new HashMap<>() ;
-	
-	private final HashMap<String , BrushAndCode>
-		simpleBrushes = new HashMap<>() ,
-		modifyingBrushes = new HashMap<>() ,
-		selectingBrushes = new HashMap<>() ;
-	
-	private final HashMap<String , PaletteAndCode> palettes = new HashMap<>();
-	
-	private boolean hotReload = false;
-	
-	/**
-	 * Creates a new Jython script executor which will hot reload scripts if {@code hotReload} is <code>true</code>.
-	 * 
-	 * @param hotReload whether to hot reload scripts
-	 */
-	public JythonScriptExecutor(boolean hotReload) {
-
-		this.hotReload = hotReload;
-		
-	}
-	
-	/* REGISTER METHODS */
+	private final HashMap<String , Script> scripts = new HashMap<>();
+	private boolean freed = false;
 
 	/**
-	 * Registers the Artboard script at the given path, returning whether it was sucessfully registered.
-	 * 
-	 * @param scriptName the file containing a script to register
-	 * @return Whether the script was successfully registered.
+	 * Creates a script executor.
 	 */
-	public boolean registerArtboardScript(File file) {
-		
-		return registerEventScript(file , artboardScripts);
-		
-	}
+	public JythonScriptExecutor() {}
 
 	/**
-	 * Registers the Project script at the given path, returning whether it was sucessfully registered.
-	 * 
-	 * @param scriptName the file containing a script to register
-	 * @return Whether the script was successfully registered.
-	 */
-	public boolean registerProjectScript(File file) {
-		
-		return registerEventScript(file , projectScripts);
-		
-	}
-	
-	/**
-	 * Registers the brush script in the given file, returning whether the registry was successful.
-	 * 
-	 * @param file the file to register
-	 * @return Whether the script was successfully registered.
-	 */
-	public boolean registerSimpleBrushScript(File file) {
-		
-		return registerBrushScript(file , simpleBrushes);
-		
-	}
-
-	/**
-	 * Registers the brush script in the given file, returning whether the registry was successful.
-	 * 
-	 * @param file the file to register
-	 * @return Whether the script was successfully registered.
-	 */
-	public boolean registerModifyingBrushScript(File file) {
-		
-		return registerBrushScript(file , modifyingBrushes);
-		
-	}
-
-	/**
-	 * Registers the brush script in the given file, returning whether the registry was successful.
-	 * 
-	 * @param file the file to register
-	 * @return Whether the script was successfully registered.
-	 */
-	public boolean registerSelectingBrushScript(File file) {
-	
-		return registerBrushScript(file , selectingBrushes);
-	
-	}
-
-	/**
-	 * Registers the paette script in the given file, returning whether the registry was successful.
-	 * 
-	 * @param file the file to register
-	 * @return Whether the script was successfully registered.
-	 */
-	public boolean registerPaletteScript(File file) {
-		
-		return compileCode(file , palettes , (interpreter , code) -> new PaletteAndCode(
-			new PaletteScriptMeta(
-				getOrDefault(interpreter , "name" , file.getName() + " Palette" , String.class) , 
-				getOrDefault(interpreter, "valueScale", 15, Integer.TYPE)
-			) , 
-			code
-		));
-		
-	}
-	
-	/* INVOKE METHODS */
-	
-	/**
-	 * Runs the artboard script registered under {@code name}.
-	 * 
+	 * Runs the artboard script in {@code file} on the current artboard, asking for its arguments first if it takes any. The event it makes
+	 * is pushed to {@code editor}.
+	 *
 	 * @param editor the editor
-	 * @param name the name of the script to execute
+	 * @param file an artboard script
 	 */
-	public void runArtboardScript(Editor editor , String name) {
-		
-		pushEventScriptEvent(name, artboardScripts , editor , MiscUtils.modifyableOf(editor.currentArtboard() , editor));
+	public void runArtboardScript(Editor editor , File file) {
+
+		Script script = load(file , ScriptType.ARTBOARD);
+		if(script == null) return;
+
+		Artboard artboard = editor.currentArtboard();
+		if(artboard == null) {
+
+			ScriptErrors.report(script.fileName , "No artboard is selected to run it on.");
+			return;
+
+		}
+
+		if(script.takesArguments) editor.startScriptArgumentInput(
+			script.fileName ,
+			Optional.ofNullable(script.argumentText) ,
+			typed -> pushEvent(editor , script , artboard , editor , ScriptApi.splitArguments(typed))
+		);
+		else pushEvent(editor , script , artboard , editor);
 
 	}
 
 	/**
-	 * Runs the project script registered under {@code name}.
-	 * 
+	 * Runs the artboard script in {@code file} on {@code artboard} with the given arguments, for the command line mode, which has no dialog
+	 * to ask for them. A script that doesn't take arguments is called without them. The event it makes is pushed to {@code editor}.
+	 *
 	 * @param editor the editor
-	 * @param name the name of the script to execute
+	 * @param file an artboard script
+	 * @param artboard the artboard to run it on
+	 * @param arguments the script's arguments, used if it takes any
+	 * @return Whether the script could be loaded; if it couldn't, the reason was reported.
 	 */
-	public void runProjectScript(Editor editor , String name) {
-		
-		pushEventScriptEvent(name, projectScripts, editor , MiscUtils.modifyableOf(editor.project() , editor));
-				
-	}
-	
-	/* GET BRUSH METHODS */
-	
-	/**
-	 * Returns a {@link cs.csss.editor.brush.CSSSBrush} implementation from the given script file.
-	 * 
-	 * @param editor the editor
-	 * @param file the file the script is registered under
-	 * @return Brush implementation frmo the given script file.
-	 */
-	public CSSSBrush getSimpleBrush(Editor editor , File file) {
-	
-		String fileName = file.getName();
-		BrushAndCode info = simpleBrushes.get(fileName);		
-		if(info == null) return null;
-		String scriptName = editor.asScriptName(fileName);
-		PyObject brush = runScriptNameFunction(scriptName, info.code, new Object[] {info.meta.tooltip() , info.meta.isStateful()});
-		if(brush == null) return null;
-		return (CSSSBrush)brush.__tojava__(CSSSBrush.class);
-		
-	}
-	
-	/**
-	 * Returns a {@link cs.csss.editor.brush.CSSSModifyingBrush} implementation from the given script file.
-	 * 
-	 * @param editor the editor
-	 * @param file the file the script is registered under
-	 * @return Modifying brush implementation frmo the given script file.
-	 */
-	public CSSSModifyingBrush getModifyingBrush(Editor editor , File file) {
-		
-		String fileName = file.getName();
-		BrushAndCode info = modifyingBrushes.get(fileName);
-		if(info == null) return null;
-		String scriptName = editor.asScriptName(fileName);
-		PyObject brush = runScriptNameFunction(scriptName, info.code, new Object[] {info.meta.tooltip() , info.meta.isStateful()});
-		if(brush == null) return null;
-		return (CSSSModifyingBrush)brush.__tojava__(CSSSModifyingBrush.class);
-		
+	public boolean runArtboardScript(Editor editor , File file , Artboard artboard , List<String> arguments) {
+
+		Script script = load(file , ScriptType.ARTBOARD);
+		if(script == null) return false;
+
+		if(script.takesArguments) pushEvent(editor , script , artboard , editor , arguments);
+		else pushEvent(editor , script , artboard , editor);
+		return true;
+
 	}
 
 	/**
-	 * Returns a {@link cs.csss.editor.brush.CSSSSelectingBrush} implementation from the given script file.
-	 * 
+	 * Returns whether the artboard script in {@code file} takes arguments.
+	 *
+	 * @param file an artboard script
+	 * @return Whether it takes arguments, which is {@code false} if it can't be loaded, in which case the reason was reported.
+	 */
+	public boolean takesArguments(File file) {
+
+		Script script = load(file , ScriptType.ARTBOARD);
+		return script != null && script.takesArguments;
+
+	}
+
+	/**
+	 * Runs the project script in {@code file} on the current project and pushes the event it makes to {@code editor}.
+	 *
 	 * @param editor the editor
-	 * @param file the file the script is registered under
-	 * @return Selecting brush implementation frmo the given script file.
+	 * @param file a project script
 	 */
-	public CSSSSelectingBrush getSelectingBrush(Editor editor , File file) {
-		
-		String fileName = file.getName() , scriptName = editor.asScriptName(fileName);
-		BrushAndCode info = selectingBrushes.get(fileName);
-		if(info == null) return null;
-		PyObject brush = runScriptNameFunction(scriptName, info.code, new Object[] {info.meta.tooltip()});
-		if(brush == null) return null;
-		return (CSSSSelectingBrush)brush.__tojava__(CSSSSelectingBrush.class);
-		
-	}
-	
-	/* GET PALETTE */
-	
-	public ColorPalette getPalette(Editor editor , File file) {
-		
-		String fileName = file.getName() , scriptName = editor.asScriptName(fileName);
-		PaletteAndCode info = palettes.get(fileName);
-		if(info == null) return null;
-		PyObject palette = runScriptNameFunction(scriptName, info.code, new Object[] {info.meta.name() , info.meta.defaultValueScale()});
-		if(palette == null) return null;
-		return (ColorPalette)palette.__tojava__(ColorPalette.class);
-		
-	}
-	
-	/* GET METADATA METHODS */
-	
-	/**
-	 * Returns a metadata container for the brush registered as {@code scriptName}.
-	 * 
-	 * @param scriptName name of the script whose meta is being queried 
-	 * @return The Metadata attached to the registered script.
-	 */
-	public BrushScriptMeta getSimpleBrushInfo(String scriptName) {
-		
-		return simpleBrushes.get(scriptName).meta;
-		
+	public void runProjectScript(Editor editor , File file) {
+
+		Script script = load(file , ScriptType.PROJECT);
+		if(script == null) return;
+
+		CSSSProject project = editor.project();
+		if(project == null) return;
+
+		pushEvent(editor , script , project , editor);
+
 	}
 
 	/**
-	 * Returns a metadata container for the modifying brush registered as {@code scriptName}.
-	 * 
-	 * @param scriptName name of the script whose meta is being queried 
-	 * @return The Metadata attached to the registered script.
+	 * Makes the brush defined by the brush script in {@code file}.
+	 *
+	 * @param file a brush script
+	 * @return The brush, or {@code null} if the script couldn't make one, in which case the reason was reported.
 	 */
-	public BrushScriptMeta getModifyingBrushInfo(String scriptName) {
-		
-		return modifyingBrushes.get(scriptName).meta;
-		
+	public CSSSBrush brush(File file) {
+
+		Script script = load(file , ScriptType.BRUSH);
+		if(script == null) return null;
+
+		PyObject result = call(script , script.functionName , script.tooltip , script.stateful);
+		return convert(script , result , CSSSBrush.class , "a CSSSBrush or CSSSModifyingBrush");
+
 	}
 
 	/**
-	 * Returns a metadata container for the selecting brush registered as {@code scriptName}.
-	 * 
-	 * @param scriptName name of the script whose meta is being queried 
-	 * @return The Metadata attached to the registered script.
+	 * Returns an export callback that calls the {@code export} function of the exporter script in {@code file}. The script is loaded now,
+	 * so a wrong API version is reported before exporting, and again on each export if the file changed since.
+	 *
+	 * @param file an exporter script
+	 * @return The callback, or {@code null} if the script can't be used, in which case the reason was reported.
 	 */
-	public BrushScriptMeta getSelectingBrushInfo(String scriptName) {
-		
-		return selectingBrushes.get(scriptName).meta;
-		
+	public ExportCallback exporter(File file) {
+
+		if(load(file , ScriptType.EXPORTER) == null) return null;
+
+		return (location , data , width , height , channels) -> {
+
+			Script script = load(file , ScriptType.EXPORTER);
+			//exporters run at the same time on the same buffer, so the script reads a view of it whose position it can move freely
+			if(script != null) call(script , ScriptApi.EXPORT_FUNCTION , location , data.duplicate() , width , height , channels);
+
+		};
+
 	}
-	
+
 	/**
-	 * Registers a script in the given map if it was not previously, or if hot reloading is enabled. 
-	 * 
-	 * @param file file to register
-	 * @param map map to store the script
-	 * @return {@code true} if the script was successfully registered, equal to if a new entry was put in {@code map}.
+	 * Returns whether {@code file} is a usable script of {@code type}: it can be read and run, declares this Sprite Studio's API version,
+	 * and defines the function its type needs. If it isn't, the reason is reported as it would be when the script runs. The script is loaded
+	 * as a run would load it, so its module-level code runs.
+	 *
+	 * @param file a script
+	 * @param type the type the script is meant to be
+	 * @return Whether the script is usable.
 	 */
-	private boolean registerEventScript(File file , HashMap<String , EventAndCode> map) {
-		
-		return compileCode(file , map , (interpreter , code) -> new EventAndCode(
-			new EventScriptMeta(
-				(boolean)interpreter.get("isRenderEvent").__tojava__(Boolean.TYPE) ,
-				(boolean)getOrDefault(interpreter , "isTransientEvent", false, Boolean.TYPE) ,
-				(boolean)getOrDefault(interpreter , "takesArguments" , false , Boolean.TYPE) ,
-				getOrDefault(interpreter , "argumentDialogueText" , null , String.class) ,
-				file.getName()
-			) , 
-			code
-		));
-		
+	public boolean validate(File file , ScriptType type) {
+
+		return load(file , type) != null;
+
 	}
-	
-	/**
-	 * Registers the script at {@code file} in the map {@code map}.
-	 * 
-	 * @param file a file to register
-	 * @param map the map to store the registery in
-	 * @return {@code true} if {@code file} was registered.
-	 */
-	private boolean registerBrushScript(File file , HashMap<String , BrushAndCode> map) {
-		
-		return compileCode(file , map , (interpreter , code) -> {
-			return new BrushAndCode(
-				new BrushScriptMeta(
-					getOrDefault(interpreter , "tooltip" , "" , String.class) , 
-					getOrDefault(interpreter , "stateful" , false , Boolean.TYPE) ,
-					file.getName() ,
-					(boolean)interpreter.get("isRenderEvent").__tojava__(Boolean.TYPE) ,
-					(boolean)interpreter.get("isTransientEvent").__tojava__(Boolean.TYPE)
-				) ,	
-				code
-			);
-		});
-		
+
+	@Override public synchronized void shutDown() {
+
+		if(freed) return;
+		freed = true;
+		scripts.values().forEach(Script::close);
+		scripts.clear();
+
 	}
-	
-	/**
-	 * Handles most of the boilerplate for compiling python code and generating a metadata item.
-	 * 
-	 * @param <T> type of metadata item
-	 * @param file script file to compile
-	 * @param map  map to store the item in
-	 * @param infoGetter {@link BiFunction} responsible for creating the metadata-and-code object stored in the map
-	 * @return {@code true} if a new item was registered into the given map, {@code false} otherwise.
+
+	@Override public synchronized boolean isFreed() {
+
+		return freed;
+
+	}
+
+	/*
+	 * Calls the script's function with the given arguments, then pushes the event it returns, wrapped so its errors are reported.
 	 */
-	private <T> boolean compileCode(File file , HashMap<String , T> map , BiFunction<PythonInterpreter , PyCode , T> infoGetter) {
-		
+	private void pushEvent(Editor editor , Script script , Object... arguments) {
+
+		PyObject result = call(script , script.functionName , arguments);
+		//None means the script found nothing to do, such as when nothing it needs is selected
+		if(result == Py.None) return;
+		CSSSEvent event = convert(script , result , CSSSEvent.class , "an event, an instance of a CSSSEvent subclass, or None");
+		if(event != null) editor.eventPush(new ScriptEvent(script.fileName , event));
+
+	}
+
+	/*
+	 * Returns the script in file, loading it if it isn't loaded or its file changed since. Returns null and reports why if the file can't
+	 * be read or run, or declares the wrong API version. Synchronized because exporters may load from the render thread.
+	 */
+	private synchronized Script load(File file , ScriptType type) {
+
 		Objects.requireNonNull(file);
-		boolean result = false;
-		try(PythonInterpreter interpreter = new PythonInterpreter()) {
+		if(freed) return null;
 
-			String name = file.getName();
-			T entry = map.get(name);
-			if(entry != null) result = true;
-			
-			if(hotReload || entry == null) {
-				
-				map.remove(name);
-				PyCode code;
-				try {
+		String key = file.getAbsolutePath();
+		long modified = file.lastModified();
+		Script loaded = scripts.get(key);
+		if(loaded != null && loaded.lastModified == modified && loaded.type == type) return loaded;
 
-					Logging.sysDebugln("Compiling " + name);
-					code = interpreter.compile(new FileReader(file));
-					
-				} catch (FileNotFoundException e) {
+		if(loaded != null) {
 
-					e.printStackTrace();
-					Logging.syserrln("Failed to compile " + name);
-					return false;
-					
-				}
-				
-				interpreter.exec(code);
-				T info = infoGetter.apply(interpreter , code);
-				map.put(name, info);
-				result = true;
-				
-			}
-			
+			scripts.remove(key);
+			loaded.close();
+
 		}
-		
-		return result;
-		
-	}
 
-	/**
-	 * Executes the script of the given name, which is to be found in {@code map}.
-	 * 
-	 * @param name name of the script to execute
-	 * @param map the map to find it in
-	 * @param editor the editor
-	 * @param arguments the arguments to pass to the script's name function
-	 */
-	private void pushEventScriptEvent(String name , HashMap<String , EventAndCode> map , Editor editor , List<Object> arguments) {
-		
-		EventAndCode script = Objects.requireNonNull(map.get(name));
-		String functionName = editor.asScriptName(name);		
-		
-		if(script.meta.takesArguments()) editor.startScriptArgumentInput(name, Optional.ofNullable(script.meta.argumentDialogueText()), result -> {
-			
-			List<String> args = List.of(result.split(" "));
-			arguments.add(args);			
-			editor.eventPush(runScriptNameFunction(functionName, script, arguments.toArray()));
-			
-		});
-		else editor.eventPush(runScriptNameFunction(functionName, script, arguments.toArray()));
-		
-	}
-	
-	/**
-	 * Executes the function of the name {@code name} from the {@code PyCode} contained within {@code info}, passing {@code arguments} as the 
-	 * function's arguments.
-	 *  
-	 * @param name name of a function to invoke
-	 * @param info container for metadata and compiled code
-	 * @param arguments arguments to pass
-	 * @return Event to push containing the given code.
-	 */
-	private CSSSEvent runScriptNameFunction(String name , EventAndCode info , Object[] arguments) {
+		String fileName = file.getName();
+		PythonInterpreter interpreter = new PythonInterpreter();
 
-		PyObject event = runScriptNameFunction(name, info.code, arguments);
-		if(event == null) return new NOPEvent();
-		RunScriptEvent2 scriptEvent = new RunScriptEvent2(info.meta , event);
-		return scriptEvent;
-		
-	}
-	
-	/**
-	 * Executes the function named {@code name}, which will receive {@code arguments}. {@code code} is the source compilation containing the function
-	 * of the given name. 
-	 * 
-	 * @param name name of a function to execute
-	 * @param code code containing the function
-	 * @param arguments arguments to pass to the function
-	 * @return Result of the function call.
-	 */
-	private PyObject runScriptNameFunction(String name , PyCode code,  Object[] arguments) {
+		try(InputStream source = new FileInputStream(file)) {
 
-		Logging.sysDebugln("Running " + name);
-		try(PythonInterpreter interpreter = new PythonInterpreter()) {
-			
-			Logging.sysDebugln("Starting execution of code.");
-			interpreter.exec(code);
-			Logging.sysDebugln("Executed code.");
-			PyObject nameFunction = interpreter.get(name);
-			PyObject[] argsAsPyObjects = new PyObject[arguments.length];
-			ClassicPyObjectAdapter adapter = new ClassicPyObjectAdapter();
-			for(int i = 0 ; i < argsAsPyObjects.length ; i++) argsAsPyObjects[i] = adapter.adapt(arguments[i]);
-			Logging.sysDebugln(String.format("Starting function call (%d args).", argsAsPyObjects.length));
-			PyObject result = null;
-			//if in debug mode, catch an exception if an error occurs
-			if(Engine.isDebug()) try {
-				
-				result = nameFunction.__call__(argsAsPyObjects);
+			Logging.sysDebugln("Loading script " + key);
+			//the file name makes tracebacks name the script
+			interpreter.execfile(source , fileName);
 
-			} catch(Exception e) {
-				
-				e.printStackTrace();
-			
-			} else result = nameFunction.__call__(argsAsPyObjects);
-			
-			Logging.sysDebugln("Finished call to function " + name + ".");
-			return result;
-			
+		} catch(IOException | RuntimeException e) {
+
+			interpreter.close();
+			if(e instanceof IOException) ScriptErrors.report(fileName , "The script couldn't be read: " + e.getMessage());
+			else ScriptErrors.report(fileName , e);
+			return null;
+
 		}
-		
+
+		Script script = checkAndDescribe(interpreter , file , type , modified);
+		if(script == null) {
+
+			interpreter.close();
+			return null;
+
+		}
+
+		scripts.put(key , script);
+		return script;
+
 	}
-	
-	/**
-	 * Gets a global variable from the given interpreter named {@code name}, if one is present. If not, {@code _default} is returned.
-	 * 
-	 * @param <T> type of data sought after and returned
-	 * @param interpreter interpreter to get the variable from
-	 * @param itemName name of the variable to get
-	 * @param _default a variable to return if none was found in {@code interpreter}
-	 * @param Tclass {@code Class<T>} for the variable being queried for
-	 * @return The variable in {@code interpreter} named {@code itemName}, if it is found, {@code _default} otherwise.
+
+	/*
+	 * Checks the API version a loaded script declares and reads its module variables. Returns null and reports why if the version is
+	 * missing or different, or the function its type needs isn't defined.
 	 */
-	@SuppressWarnings("unchecked") private <T> T getOrDefault(PythonInterpreter interpreter , String itemName , T _default , Class<T> Tclass) {
-		
+	private Script checkAndDescribe(PythonInterpreter interpreter , File file , ScriptType type , long modified) {
+
+		String fileName = file.getName();
+		Integer version = variable(interpreter , ScriptApi.VERSION_VARIABLE , null , Integer.class);
+		if(version == null) {
+
+			ScriptErrors.report(fileName , String.format(
+				"It doesn't declare %s. Scripts for this Sprite Studio declare %s = %d." ,
+				ScriptApi.VERSION_VARIABLE ,
+				ScriptApi.VERSION_VARIABLE ,
+				ScriptApi.VERSION
+			));
+
+			return null;
+
+		}
+
+		if(version != ScriptApi.VERSION) {
+
+			ScriptErrors.report(fileName , String.format(
+				"It was written for scripting API version %d; this Sprite Studio supports version %d." ,
+				version ,
+				ScriptApi.VERSION
+			));
+
+			return null;
+
+		}
+
+		String functionName = type == ScriptType.EXPORTER ? ScriptApi.EXPORT_FUNCTION : ScriptApi.functionName(fileName);
+		if(interpreter.get(functionName) == null) {
+
+			ScriptErrors.report(fileName , "It defines no function named " + functionName + ".");
+			return null;
+
+		}
+
+		return new Script(
+			fileName ,
+			functionName ,
+			type ,
+			modified ,
+			interpreter ,
+			variable(interpreter , ScriptApi.TAKES_ARGUMENTS_VARIABLE , false , Boolean.class) ,
+			variable(interpreter , ScriptApi.ARGUMENT_TEXT_VARIABLE , null , String.class) ,
+			variable(interpreter , ScriptApi.TOOLTIP_VARIABLE , "" , String.class) ,
+			variable(interpreter , ScriptApi.STATEFUL_VARIABLE , false , Boolean.class)
+		);
+
+	}
+
+	/*
+	 * Calls the named function of the script, returning its result, or null if it raised, in which case the error was reported.
+	 */
+	private PyObject call(Script script , String functionName , Object... arguments) {
+
 		try {
-			
-			var item = interpreter.get(itemName);
-			if(item == null) return _default;
-			return (T) item.__tojava__(Tclass);
-			
-		} catch(Exception e) {
-			
-			if(Engine.isDebug()) e.printStackTrace();
-			
-			return _default;
-			
+
+			PyObject function = script.interpreter.get(functionName);
+			PyObject[] pythonArguments = new PyObject[arguments.length];
+			for(int i = 0 ; i < arguments.length ; i++) pythonArguments[i] = Py.java2py(arguments[i]);
+			return function.__call__(pythonArguments);
+
+		} catch(RuntimeException e) {
+
+			ScriptErrors.report(script.fileName , e);
+			return null;
+
 		}
-		
+
 	}
 
-	private record EventAndCode(EventScriptMeta meta , PyCode code) {}
-	private record BrushAndCode(BrushScriptMeta meta , PyCode code) {}
-	private record PaletteAndCode(PaletteScriptMeta meta , PyCode code) {}
-	
+	/*
+	 * Converts what a script's function returned to the Java type Sprite Studio needs, or reports what it should have returned and returns
+	 * null. A null result means the call raised, which was already reported.
+	 */
+	private <T> T convert(Script script , PyObject result , Class<T> type , String expected) {
+
+		if(result == null) return null;
+
+		Object converted = result == Py.None ? null : result.__tojava__(type);
+		if(type.isInstance(converted)) return type.cast(converted);
+
+		ScriptErrors.report(script.fileName , String.format(
+			"%s must return %s but returned %s." ,
+			script.functionName ,
+			expected ,
+			result == Py.None ? "None" : result.getType().getName()
+		));
+
+		return null;
+
+	}
+
+	/*
+	 * Returns the module variable of the given name converted to type, or _default if it is missing or can't be converted.
+	 */
+	private static <T> T variable(PythonInterpreter interpreter , String name , T _default , Class<T> type) {
+
+		PyObject value = interpreter.get(name);
+		if(value == null) return _default;
+		Object converted = value.__tojava__(type);
+		return type.isInstance(converted) ? type.cast(converted) : _default;
+
+	}
+
+	/*
+	 * A loaded script: its interpreter, in which the module has run, and the module variables read when it loaded.
+	 */
+	private record Script(
+		String fileName ,
+		String functionName ,
+		ScriptType type ,
+		long lastModified ,
+		PythonInterpreter interpreter ,
+		boolean takesArguments ,
+		String argumentText ,
+		String tooltip ,
+		boolean stateful
+	) {
+
+		void close() {
+
+			interpreter.close();
+
+		}
+
+	}
+
 }

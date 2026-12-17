@@ -7,10 +7,14 @@ import org.lwjgl.nuklear.NkUserFont;
 import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 
+/**
+ * A UI laid out in its own style: {@code newStyle} is set on the context before the window begins, so its background, header and
+ * scrollbars use it too, and {@code restoreStyle} is set after it ends, so the UIs laid out after it don't.
+ */
 class SetStyleBeforeBeginUI extends SCUserInterface {
 
 	private final SCNuklear nuklear;
-	private final NkStyle newStyle;
+	private final NkStyle newStyle , restoreStyle;
 	private NkUserFont font;
 	
 	SetStyleBeforeBeginUI(
@@ -20,12 +24,14 @@ class SetStyleBeforeBeginUI extends SCUserInterface {
 		int yPosition, 
 		int width, 
 		int height , 
-		NkStyle style
+		NkStyle style ,
+		NkStyle restoreStyle
 	) {
 		
 		super(nuklear , displayName, xPosition, yPosition, width, height);
 		this.nuklear = nuklear;
 		this.newStyle = style;
+		this.restoreStyle = restoreStyle;
 		
 	}
 
@@ -50,6 +56,8 @@ class SetStyleBeforeBeginUI extends SCUserInterface {
 			super.layout();
 		
 		}
+
+		nuklear.context().style().set(restoreStyle);
 
 	}
 	

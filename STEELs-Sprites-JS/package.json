@@ -1,0 +1,30 @@
+{
+	"name": "steels-sprites",
+	"version": "2.0.0",
+	"description": "Plays animations exported by COLDSTEEL's Sprite Studio (.ctsa files) in browsers and Node.",
+	"type": "module",
+	"main": "src/index.js",
+	"types": "index.d.ts",
+	"exports": {
+		".": {
+			"types": "./index.d.ts",
+			"default": "./src/index.js"
+		},
+		"./dist/steels-sprites.js": "./dist/steels-sprites.js",
+		"./dist/steels-sprites.iife.js": "./dist/steels-sprites.iife.js"
+	},
+	"files": [
+		"src",
+		"dist",
+		"index.d.ts"
+	],
+	"scripts": {
+		"test": "node --test",
+		"test:browser": "node tools/run-browser-tests.js",
+		"build": "node tools/build.js",
+		"serve": "node tools/serve.js"
+	},
+	"engines": {
+		"node": ">=18"
+	}
+}

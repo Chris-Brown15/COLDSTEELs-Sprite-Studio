@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STEEL's Sprites JS browser test</title>
+</head>
+<body>
+<pre id="log"></pre>
+<p id="result">running</p>
+<script type="module">
+	//draws every frame of Sprite Studio's exported fixtures on a real canvas and reads the pixels back
+	import { loadImage , loadAnimation , CSAnimation } from "../src/index.js";
+
+	const log = document.getElementById("log");
+	let checks = 0 , failures = 0;
+	const check = (condition , what) => { checks++; if(!condition) { failures++; log.textContent += `FAIL: ${what}\n`; } };
+
+	try {
+
+		for(const name of ["walk-plain-40" , "walk-plain-41" , "walk-pow2-40"]) {
+
+			const sheet = await loadImage(`fixtures/${name}.png`);
+			const walk = await loadAnimation(`fixtures/${name}.ctsa` , sheet);
+			const expected = await (await fetch(`fixtures/${name}.json`)).json();
+
+			check(sheet.width === expected.imageWidth && sheet.height === expected.imageHeight , `${name} image size ${sheet.width}x${sheet.height}`);
+
+			const canvas = document.createElement("canvas");
+			canvas.width = walk.frameWidth;
+			canvas.height = walk.frameHeight;
+			const context = canvas.getContext("2d" , { willReadFrequently: true });
+			context.imageSmoothingEnabled = false;
+
+			for(let i = 0 ; i < walk.frames.length ; i++) {
+
+				walk.goTo(i);
+				context.clearRect(0 , 0 , canvas.width , canvas.height);
+				walk.draw(context , sheet , 0 , 0);
+				const pixels = context.getImageData(0 , 0 , canvas.width , canvas.height).data;
+
+				//frame 0 is in the red channel, frame 1 in the green: column * 40 + 10 + row from the bottom
+				let wrong = 0;
+				for(let column = 0 ; column < 5 ; column++) for(let rowFromTop = 0 ; rowFromTop < 3 ; rowFromTop++) {
+
+					const value = pixels[(rowFromTop * canvas.width + column) * 4 + i];
+					if(value !== column * 40 + 10 + (2 - rowFromTop)) wrong++;
+
+				}
+
+				check(wrong === 0 , `${name} frame ${i} drawn from the right pixels (${wrong} wrong)`);
+
+			}
+
+			//playback with a controlled clock: frame 0 lasts 250 milliseconds in these exports
+			const clock = { now: 0 };
+			const player = new CSAnimation(walk , walk.imageWidth , walk.imageHeight , { now: () => clock.now });
+			player.update();
+			clock.now = 249;
+			check(!player.update() && player.currentFrame === 0 , `${name} frame 0 still showing at 249 ms`);
+			clock.now = 250;
+			check(player.update() && player.currentFrame === 1 , `${name} frame 1 showing at 250 ms`);
+
+		}
+
+		//a real animation drawn in Sprite Studio: the axe spin exported from data/projects/Axe Spin 3.ctsp
+		const axeSheet = await loadImage("../example/axe-spin/Axe Spin 3.png");
+		const axe = await loadAnimation("../example/axe-spin/Axe Spin 2.ctsa" , axeSheet);
+		check(axe.frames.length === 8 && axe.frameWidth === 75 && axe.frameHeight === 75 , `axe spin is eight 75x75 frames (${axe.frames.length} , ${axe.frameWidth}x${axe.frameHeight})`);
+
+		const axeCanvas = document.createElement("canvas");
+		axeCanvas.width = axeCanvas.height = 75;
+		const axeContext = axeCanvas.getContext("2d" , { willReadFrequently: true });
+		const drawn = [];
+		for(let i = 0 ; i < 8 ; i++) {
+
+			axe.goTo(i);
+			axeContext.clearRect(0 , 0 , 75 , 75);
+			axe.draw(axeContext , axeSheet , 0 , 0);
+			const pixels = axeContext.getImageData(0 , 0 , 75 , 75).data;
+			let opaque = 0;
+			for(let p = 3 ; p < pixels.length ; p += 4) if(pixels[p] > 0) opaque++;
+			check(opaque > 50 , `axe frame ${i} has the axe in it (${opaque} pixels)`);
+			drawn.push(axeCanvas.toDataURL());
+
+		}
+
+		check(new Set(drawn).size === 8 , `every axe frame looks different (${new Set(drawn).size} distinct)`);
+
+		//real time playback on the browser's own clock for about a second
+		axe.reset();
+		const seen = [];
+		let ticks = 0 , firstUpdate = null , lastUpdate = null;
+		const started = performance.now();
+		await new Promise(resolve => {
+
+			const tick = () => {
+
+				ticks++;
+				const now = performance.now();
+				if(firstUpdate === null) firstUpdate = now;
+				lastUpdate = now;
+				if(axe.update()) seen.push(axe.currentFrame);
+				if(performance.now() - started < 1000) requestAnimationFrame(tick);
+				else resolve();
+
+			};
+
+			requestAnimationFrame(tick);
+
+		});
+
+		const elapsed = performance.now() - started;
+		//never faster than its frame times; as fast as them unless the browser ran fewer animation frames than that, since frames aren't skipped.
+		//timing starts at the first update, not when the loop was requested
+		const atSpeed = Math.floor((lastUpdate - firstUpdate) / axe.frames[0].time);
+		check(seen.length <= atSpeed + 1 , `axe spin no faster than its frame times: ${seen.length} changes in ${Math.round(elapsed)} ms, ${atSpeed} at full speed`);
+		check(seen.length >= Math.min(atSpeed , ticks - 1) - 1 , `axe spin keeps up: ${seen.length} changes from ${ticks} animation frames, ${atSpeed} at full speed`);
+		check(seen.every((frame , i) => i === 0 || frame === (seen[i - 1] + 1) % 8) , `axe frames played in order: ${seen.join(" ")}`);
+		log.textContent += `axe spin: ${seen.length} changes from ${ticks} animation frames over ${Math.round(lastUpdate - firstUpdate)} ms of updates, ${atSpeed} at full speed: ${seen.join(" ")} | first update ${Math.round(firstUpdate - started)} ms after start\n`;
+
+	} catch(error) {
+
+		failures++;
+		log.textContent += `ERROR: ${error.stack ?? error}\n`;
+
+	}
+
+	const result = failures === 0 ? `PASS ${checks} checks` : `FAIL ${failures} of ${checks} checks`;
+	document.getElementById("result").textContent = result;
+	document.title = result;
+
+</script>
+</body>
+</html>

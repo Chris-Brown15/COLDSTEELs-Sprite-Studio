@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>module bundle test</title>
+</head>
+<body>
+<pre id="log"></pre>
+<p id="result">running</p>
+<steels-sprite id="axe" src="../example/axe-spin/Axe Spin 2.ctsa" image="../example/axe-spin/Axe Spin 3.png"></steels-sprite>
+<script type="module">
+	//the single file module build, imported from one file
+	import { readCTSA , CSAnimation , loadImage } from "../dist/steels-sprites.js";
+
+	const log = document.getElementById("log");
+	let checks = 0 , failures = 0;
+	const check = (condition , what) => { checks++; if(!condition) { failures++; log.textContent += `FAIL: ${what}\n`; } };
+
+	check(customElements.get("steels-sprite") !== undefined , "importing the bundle defined steels-sprite");
+
+	const axe = document.getElementById("axe");
+	const frames = [];
+	axe.addEventListener("frame" , event => frames.push(event.detail.index));
+	const deadline = performance.now() + 3000;
+	while(frames.length < 3 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve , 20));
+	check(frames.length >= 3 , `the sprite in the markup plays: ${frames.join(" ")}`);
+
+	const sheet = await loadImage("../example/axe-spin/Axe Spin 3.png");
+	const file = readCTSA(await (await fetch("../example/axe-spin/Axe Spin 2.ctsa")).arrayBuffer());
+	const animation = new CSAnimation(file , sheet.width , sheet.height);
+	check(animation.frameWidth === 75 && animation.sourceRect().x === 0 , "the API works from the bundle");
+
+	const result = failures === 0 ? `PASS ${checks} checks` : `FAIL ${failures} of ${checks} checks`;
+	document.getElementById("result").textContent = result;
+	document.title = result;
+</script>
+</body>
+</html>

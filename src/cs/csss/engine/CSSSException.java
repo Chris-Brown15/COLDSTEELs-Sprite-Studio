@@ -32,8 +32,8 @@ public class CSSSException extends RuntimeException {
 	/**
 	 * Creates a new exception from the given message and throwable.
 	 * 
-	 * @param message — error message
-	 * @param cause — cause for the exception
+	 * @param message â€” error message
+	 * @param cause â€” cause for the exception
 	 */
 	public CSSSException(String message, Throwable cause) {
 		
@@ -52,7 +52,7 @@ public class CSSSException extends RuntimeException {
 	/**
 	 * Creates a new exception from the given throwable.
 	 * 
-	 * @param cause — cause for the exception
+	 * @param cause â€” cause for the exception
 	 */
 	public CSSSException(Throwable cause) {
 		
@@ -92,9 +92,10 @@ public class CSSSException extends RuntimeException {
 
 	private void emergencySaveProject() {
 		
-		if(!saveProject) return;
-		
-		CSSSProject currentProject = theEngine.currentProject(); 
+		//the command line mode reports the error as its command's result rather than writing a crash save the user didn't ask for
+		if(!saveProject || theEngine == null || Engine.isCli()) return;
+
+		CSSSProject currentProject = theEngine.currentProject();
 		if(currentProject != null) theEngine.saveProject(currentProject.name() + " crash save"); 
 		
 	}

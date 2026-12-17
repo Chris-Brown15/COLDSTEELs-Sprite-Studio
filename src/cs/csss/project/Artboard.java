@@ -1,25 +1,26 @@
 package cs.csss.project;
 
-import static sc.core.utils.SCChecks.alive;
-
-import static sc.core.graphics.SCRendererConstants.*;
-
 import static org.lwjgl.system.MemoryUtil.memFree;
+import static sc.core.graphics.SCRendererConstants.POSITION_2D;
+import static sc.core.graphics.SCRendererConstants.STATIC_DRAW;
+import static sc.core.graphics.SCRendererConstants.UINT;
+import static sc.core.graphics.SCRendererConstants.UV;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.List;
-import java.util.ListIterator;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.Consumer;
 
+import org.joml.Matrix4f;
 import org.joml.Random;
 import org.lwjgl.system.MemoryStack;
 
 import cs.csss.annotation.RenderThreadOnly;
 import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.CurveLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.editor.line.Line;
 import cs.csss.editor.line.LinearLine;
 import cs.csss.editor.shape.Ellipse;
@@ -32,6 +33,7 @@ import cs.csss.engine.LookupPixel;
 import cs.csss.engine.Pixel;
 import cs.csss.engine.VAOPosition;
 import cs.csss.project.ArtboardPalette.PalettePixel;
+import cs.csss.project.nvq.FrameData;
 import cs.csss.project.utils.Artboards;
 import cs.csss.project.utils.RegionIterator;
 import cs.csss.project.utils.RegionPosition;
@@ -59,6 +61,8 @@ import sc.core.graphics.utils.SCVertexBufferBuilder;
  *
  */
 public class Artboard implements SCShutDown {
+
+	private static final Matrix4f IDENTITY = new Matrix4f().identity();
 
 	/**
 	 * Returns the alpha channel of a pixel given a number of channels the pixel is understood to have. 
@@ -92,22 +96,33 @@ public class Artboard implements SCShutDown {
 			VisualLayer sourceLayer = source.getVisualLayer(prototype);
 			VisualLayer destinationLayer = new VisualLayer(destination , project.visualPalette() , prototype);
 			copyLayer(sourceLayer, destinationLayer, source, destination);
-			
+
 		});
-	
-		//arranges them
+
+		matchVisualLayerRanks(source , destination);
+
+	}
+
+	/**
+	 * Moves the visual layers of {@code destination} so each one has the same rank as the layer of the same name in {@code source}.
+	 *
+	 * @param source the artboard whose layer order is copied
+	 * @param destination the artboard whose layers are reordered
+	 */
+	@RenderThreadOnly private static void matchVisualLayerRanks(Artboard source , Artboard destination) {
+
 		for(int i = 0 ; i < source.numberVisualLayers() ; i++) {
-			
+
 			VisualLayer sourceLayerForIndex = source.getVisualLayer(i);
 			VisualLayer destinationLayerForIndex = destination.getVisualLayer(i);
 			if(!sourceLayerForIndex.name.equals(destinationLayerForIndex.name)) {
-				
+
 				destination.moveVisualLayerRank(destination.getLayerRank(destination.getVisualLayer(sourceLayerForIndex.name)), i);
-				
+
 			}
-			
+
 		}
-		
+
 	}
 	
 	/**
@@ -122,7 +137,7 @@ public class Artboard implements SCShutDown {
 
 		project.forEachNonVisualLayerPrototype(proto -> {
 			
-			NonVisualLayer instance = new NonVisualLayer(destination , project.getNonVisualPaletteBySize(proto.sizeBytes()) , proto);
+			NonVisualLayer instance = new NonVisualLayer(destination , proto);
 			NonVisualLayer sourceLayer = source.getNonVisualLayer(proto);
 
 			copyLayer(sourceLayer, instance, source, destination);
@@ -143,18 +158,8 @@ public class Artboard implements SCShutDown {
 		
 		destination.hiding(source.hiding);
 		source.copy(destination);
-		source.shapesIterator().forEachRemaining(shape -> {
-			
-			//find the offset from the middle of the artboard that the source's shape is, and move the copy the same amount.
-			float offsetX = shape.xOffsetFrom(sourceArtboard);
-			float offsetY = shape.yOffsetFrom(sourceArtboard);
-			
-			Shape copy = shape.copy();			
-			copy.moveTo(0 , 0);
-			copy.translate((int)offsetX, (int)offsetY);
-			destination.addShape(copy);
-						
-		});
+		//shapes are placed in artboard pixels, so copies land in the same place; they are drawn when the new artboard shows its layers
+		source.shapesIterator().forEachRemaining(shape -> destination.addShape(shape.copy()));
 		
 		source.linesIterator().forEachRemaining(line -> {
 			
@@ -164,9 +169,241 @@ public class Artboard implements SCShutDown {
 		});
 		
 		if(source == sourceArtboard.activeLayer()) destinationArtboard.setActiveLayer(destination);
-				
+
 	}
-	
+
+	/**
+	 * Adds {@code destination} to {@code destinationArtboard} and fills it with the pixels {@code source} has in the given region, which
+	 * land at the bottom left of {@code destination}. Lines and shapes are not copied.
+	 */
+	@RenderThreadOnly private static void copyLayerRegion(
+		Layer source ,
+		Layer destination ,
+		Artboard sourceArtboard ,
+		Artboard destinationArtboard ,
+		int leftX ,
+		int bottomY ,
+		int width ,
+		int height
+	) {
+
+		if(destination instanceof VisualLayer asVisual) destinationArtboard.addVisualLayer(asVisual);
+		else destinationArtboard.addNonVisualLayer((NonVisualLayer)destination);
+
+		destination.hiding(source.hiding);
+
+		LayerPixel[][] region = source.get(leftX , bottomY , width , height);
+		for(int row = 0 ; row < height ; row++) for(int col = 0 ; col < width ; col++) {
+
+			LayerPixel pixel = region[row][col];
+			//palettes belong to the project, so the lookups mean the same color in both artboards
+			if(pixel != null) destination.put(new LayerPixel(col , row , pixel.lookupX , pixel.lookupY));
+
+		}
+
+		if(source == sourceArtboard.activeLayer()) destinationArtboard.setActiveLayer(destination);
+
+	}
+
+	/**
+	 * Creates a new artboard from a region of {@code source}. Every layer of the source is copied, keeping layer ranks, hide states and
+	 * the active layer, but only the pixels inside the region are kept. Lines and shapes are not copied, and lines of {@code source}
+	 * should be undone before calling this so their pixels are not copied either.
+	 *
+	 * @param newArtboardName name of the new artboard
+	 * @param source artboard to copy a region of
+	 * @param project owning project
+	 * @param leftX left x index of the region
+	 * @param bottomY bottom y index of the region
+	 * @param width width of the region, which becomes the width of the new artboard
+	 * @param height height of the region, which becomes the height of the new artboard
+	 * @return The new artboard.
+	 */
+	@RenderThreadOnly static Artboard copyRegion(
+		String newArtboardName ,
+		Artboard source ,
+		CSSSProject project ,
+		int leftX ,
+		int bottomY ,
+		int width ,
+		int height
+	) {
+
+		Artboard newArtboard = new Artboard(newArtboardName , width , height);
+
+		project.forEachVisualLayerPrototype(prototype -> copyLayerRegion(
+			source.getVisualLayer(prototype) ,
+			new VisualLayer(newArtboard , project.visualPalette() , prototype) ,
+			source ,
+			newArtboard ,
+			leftX ,
+			bottomY ,
+			width ,
+			height
+		));
+
+		matchVisualLayerRanks(source , newArtboard);
+
+		/*
+		 * The piece keeps the tags. An origin inside the region stays at the same spot of the art; one outside it, such as a sprite sheet's
+		 * default at its bottom left, falls back to the piece's own bottom left, as a new artboard's does. Kept, it would put each frame of a
+		 * sheet at a different offset from its placement.
+		 */
+		newArtboard.frameData = source.frameData.copy();
+		long originX = source.frameData.originX() - ((long) leftX << 24) , originY = source.frameData.originY() - ((long) bottomY << 24);
+		boolean inside = originX >= 0 && originX <= ((long) width << 24) && originY >= 0 && originY <= ((long) height << 24);
+		newArtboard.frameData.origin(inside ? originX : 0 , inside ? originY : 0);
+
+		project.forEachNonVisualLayerPrototype(prototype -> copyLayerRegion(
+			source.getNonVisualLayer(prototype) ,
+			new NonVisualLayer(newArtboard , prototype) ,
+			source ,
+			newArtboard ,
+			leftX ,
+			bottomY ,
+			width ,
+			height
+		));
+
+		if(newArtboard.isActiveLayerVisual) newArtboard.showAllNonHiddenVisualLayers();
+		else newArtboard.activeLayer.show(newArtboard);
+
+		return newArtboard;
+
+	}
+
+	/**
+	 * Returns whether no layer of this artboard has a pixel in the given region. A visual layer's pixel whose color is fully transparent
+	 * doesn't count, so transparent pixels stored in a layer, such as by importing an image, are treated as empty. Any nonvisual layer pixel counts.
+	 *
+	 * @param leftX left x index of the region
+	 * @param bottomY bottom y index of the region
+	 * @param width width of the region
+	 * @param height height of the region
+	 * @return {@code true} if every layer is empty or fully transparent within the region.
+	 */
+	@RenderThreadOnly public boolean regionIsEmpty(int leftX , int bottomY , int width , int height) {
+
+		for(VisualLayer layer : visualLayers) {
+
+			int channels = layer.palette.channelsPerPixel();
+			boolean hasAlpha = channels % 2 == 0;
+
+			for(int y = bottomY ; y < bottomY + height ; y++) for(int x = leftX ; x < leftX + width ; x++) {
+
+				LayerPixel mod = layer.layerDataStore.get(x , y);
+				if(mod == null) continue;
+				if(!hasAlpha || getAlphaForChannels(channels , layer.palette.get(mod)) != 0) return false;
+
+			}
+
+		}
+
+		for(NonVisualLayer layer : nonVisualLayers) {
+
+			for(int y = bottomY ; y < bottomY + height ; y++) for(int x = leftX ; x < leftX + width ; x++) {
+
+				if(layer.layerDataStore.modifiesAtIndex(x , y)) return false;
+
+			}
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Reflects or rotates this artboard about its middle. Every layer is transformed, locked and hidden ones included, along with their
+	 * lines and shapes. Shallow copies share their source's layers, so transforming either transforms both.
+	 *
+	 * @param transform the transform to apply
+	 * @throws NullPointerException if {@code transform} is {@code null}.
+	 * @throws IllegalArgumentException if {@code transform} {@link ArtboardTransform#swapsAxes() swaps axes} and this artboard is not
+	 * 									square.
+	 */
+	@RenderThreadOnly public void transform(ArtboardTransform transform) {
+
+		Objects.requireNonNull(transform);
+		if(transform.swapsAxes() && width() != height()) {
+
+			throw new IllegalArgumentException(name + " is not square, so it cannot be rotated a quarter turn.");
+
+		}
+
+		//shapes and lines put their pixels in their layers, so they are taken out here and redrawn where they end up afterward
+		withdrawAllObjects();
+
+		forAllLayers(layer -> {
+
+			//written to the data store directly since locked layers ignore puts and removes
+			ArrayList<LayerPixel> pixels = new ArrayList<>(layer.mods());
+			layer.forEachModification(pixels::add);
+			for(LayerPixel x : pixels) layer.layerDataStore.remove(x.textureX , x.textureY);
+			for(LayerPixel x : pixels) layer.layerDataStore.put(new LayerPixel(
+				transformX(transform , x.textureX , x.textureY) ,
+				transformY(transform , x.textureX , x.textureY) ,
+				x.lookupX ,
+				x.lookupY
+			));
+
+			layer.forEachLine(line -> {
+
+				int x1 = line.endpoint1X() , y1 = line.endpoint1Y() , x2 = line.endpoint2X() , y2 = line.endpoint2Y();
+				line.setEndpoint1(this , transformX(transform , x1 , y1) , transformY(transform , x1 , y1));
+				line.setEndpoint2(this , transformX(transform , x2 , y2) , transformY(transform , x2 , y2));
+
+				if(line instanceof PointLine asPoints) asPoints.controlPoints().forEachRemaining(point -> {
+
+					int x = (int)point.x , y = (int)point.y;
+					point.set(transformX(transform , x , y) , transformY(transform , x , y));
+
+				});
+
+				line.forget();
+
+			});
+
+			layer.forEachShape(shape -> {
+
+				//the box's opposite corner pixels land on opposite corners of the transformed box
+				int x0 = shape.leftX() , y0 = shape.bottomY() , x1 = shape.rightX() - 1 , y1 = shape.topY() - 1;
+				int newX0 = transformX(transform , x0 , y0) , newY0 = transformY(transform , x0 , y0);
+				int newX1 = transformX(transform , x1 , y1) , newY1 = transformY(transform , x1 , y1);
+				shape.bounds(Math.min(newX0 , newX1) , Math.min(newY0 , newY1) , Math.abs(newX1 - newX0) + 1 , Math.abs(newY1 - newY0) + 1);
+				shape.forget();
+
+			});
+
+		});
+
+		refreshImage();
+		showAllObjects();
+
+	}
+
+	/**
+	 * Returns the x index the pixel at the given indices moves to under {@code transform}. Indices are measured to the middle of their
+	 * pixel so the result lands on a whole pixel.
+	 */
+	private int transformX(ArtboardTransform transform , int xIndex , int yIndex) {
+
+		float x = xIndex + .5f - width() / 2f , y = yIndex + .5f - height() / 2f;
+		return Math.round(transform.x(x , y) + width() / 2f - .5f);
+
+	}
+
+	/**
+	 * Returns the y index the pixel at the given indices moves to under {@code transform}. See
+	 * {@link #transformX(ArtboardTransform, int, int)}.
+	 */
+	private int transformY(ArtboardTransform transform , int xIndex , int yIndex) {
+
+		float x = xIndex + .5f - width() / 2f , y = yIndex + .5f - height() / 2f;
+		return Math.round(transform.y(x , y) + height() / 2f - .5f);
+
+	}
+
 	/**
 	 * Creates a deep copy of the source artboard, using the source artboard and the project.
 	 * 
@@ -179,19 +416,21 @@ public class Artboard implements SCShutDown {
 		Artboard newArtboard = new Artboard(newArtboardName , source.width() , source.height());
 		
 		//remove mods from lines from the source artboard so they won't carry over when it is copied.		
-		source.undoAllLines();
+		source.withdrawAllObjects();
 								
-		deepCopyVisualLayers(project , source , newArtboard);	
+		deepCopyVisualLayers(project , source , newArtboard);
 		deepCopyNonVisualLayers(project , source , newArtboard);
-		
+		newArtboard.frameData = source.frameData.copy();
+
 		//copies the image of source onto the new artboard
 		if(newArtboard.isActiveLayerVisual) newArtboard.showAllNonHiddenVisualLayers();
 		else newArtboard.activeLayer.show(newArtboard);
 		
 		//reset lines again
-		source.showAllLines();
-//		newArtboard.showAllLines();
-		
+		source.showAllObjects();
+
+		if(source.levelMap != null) newArtboard.levelMap = source.levelMap.copyTo(newArtboard);
+
 		return newArtboard;
 		
 	}
@@ -216,6 +455,8 @@ public class Artboard implements SCShutDown {
 
 		newArtboard.visualLayers = source.visualLayers;
 		newArtboard.nonVisualLayers = source.nonVisualLayers;
+		newArtboard.frameData = source.frameData;
+		newArtboard.underlay = source.underlay;
 		newArtboard.setActiveLayer(source.activeLayer);
 		
 		return newArtboard;
@@ -258,13 +499,35 @@ public class Artboard implements SCShutDown {
 	private ArrayList<VisualLayer> visualLayers = new ArrayList<>();
 	
 	private ArrayList<NonVisualLayer> nonVisualLayers = new ArrayList<>();
-	
+
+	//origin and tags; shared with shallow copies, like the layers
+	private FrameData frameData = new FrameData();
+
+	//the level built on this artboard from loaded tile sets, or null; shallow copies have none, see CSSSProject.levelArtboard
+	private LevelMap levelMap = null;
+
+	/*
+	 * While a nonvisual layer is active, the index texture holds its values, drawn with its layer type's display palette, whose empty cells
+	 * are transparent. The underlay holds the visual composite drawn beneath them, so the art stays visible while values are painted.
+	 * Shared with shallow copies, like the index texture.
+	 */
+	private static final class Underlay {
+
+		IndexTexture texture;
+		//the whole underlay must be recomposited before it is next drawn
+		boolean stale = true;
+
+	}
+
+	private Underlay underlay = new Underlay();
+
 	private Layer activeLayer;
 	
 	/**
-	 * Name of this artboard.
+	 * Name of this artboard. Only {@link CSSSProject#renameArtboard(Artboard , String)} changes it, because names must stay unique and
+	 * shallow copies share their source's name.
 	 */
-	public final String name;
+	public volatile String name;
 	
 	private final boolean isShallowCopy;
 	
@@ -334,6 +597,28 @@ public class Artboard implements SCShutDown {
 	}
 	
 	/**
+	 * Draws this artboard with the given projection and no view or model transform, so the projection maps world coordinates straight to 
+	 * whatever is being drawn to. Shapes aren't drawn. Previews and thumbnails use this to draw artboards into offscreen textures.
+	 * 
+	 * @param projection projection matrix mapping world coordinates to the render target
+	 */
+	@RenderThreadOnly public void renderTo(Matrix4f projection) {
+		
+		CSSSShader shader = CSSSProject.currentShader(); 
+		
+		/*
+		 * activate() skips glUseProgram when it thinks this shader is already in use, but NanoVG and Nuklear bind their own programs
+		 * without telling it. Without this, the matrices below could be uploaded to whichever program NanoVG left bound, and the artboard
+		 * would be drawn with the main camera's matrices instead.
+		 */
+		shader.deactivate();
+		shader.updatePassVariables(projection , IDENTITY);
+		//visual layers are drawn with whichever of the project's palettes is shown, and an active nonvisual layer over them
+		drawWithUnderlay(shader , null);
+		
+	}
+	
+	/**
 	 * Renders this artboard on the GPU.
 	 * @param camera {@link cs.csss.annotation.Nullable @Nullable} camera which will be used to render the shapes of this artboard, or 
 	 * 				 <code>null</code> to not render shapes
@@ -344,14 +629,7 @@ public class Artboard implements SCShutDown {
 		vao.draw(); 
 		vao.deactivate();
 		
-		if(camera != null) {
-		
-			//render shapes			
-			if(isActiveLayerVisual) visualLayers.stream().filter(VisualLayer::showing).forEach(layer -> layer.shapes.renderShapes(camera));
-			else if(activeLayer.showing()) activeLayer.shapes.renderShapes(camera);
-		
-		}
-		
+
 	}
 	
 	/**
@@ -362,8 +640,7 @@ public class Artboard implements SCShutDown {
 	 */
 	@RenderThreadOnly public void translate(int x , int y) {
 		
-		positions.translate(x, y);		
-		if(!isShallowCopy) forAllLayers(layer -> layer.shapesStream().forEach(shape -> shape.translate(x, y)));
+		positions.translate(x, y);
 				
 	} 
 	
@@ -563,15 +840,103 @@ public class Artboard implements SCShutDown {
 	 */
 	@RenderThreadOnly public LookupPixel compositeLookupAt(int xIndex , int yIndex , Layer excluded) {
 
+		return compositeLookupAt(xIndex , yIndex , excluded , null);
+
+	}
+
+	/**
+	 * Computes the lookup for the color that would be displayed at {@code (xIndex , yIndex)} if every layer of {@code excluded} were hidden.
+	 * This is used to show what is beneath several layers' pixels at once, such as when lifting a selection from a set of layers. See
+	 * {@link #compositeLookupAt(int, int)}.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @param excluded layers to leave out of the composite
+	 * @return Lookup into the active layer's palette for the composited color at {@code (xIndex , yIndex)}.
+	 */
+	@RenderThreadOnly public LookupPixel compositeLookupAtExcluding(int xIndex , int yIndex , Layer[] excluded) {
+
+		return compositeLookupAt(xIndex , yIndex , null , excluded);
+
+	}
+
+	//excluded and excludedSet are both left out of the composite, either may be null
+	@RenderThreadOnly private LookupPixel compositeLookupAt(int xIndex , int yIndex , Layer excluded , Layer[] excludedSet) {
+
 		if(!isActiveLayerVisual) {
 
 			LayerPixel mod;
-			if(activeLayer != excluded && !activeLayer.hiding() && (mod = activeLayer.get(xIndex , yIndex)) != null) return mod;
+			if(!isExcluded(activeLayer , excluded , excludedSet) && !activeLayer.hiding() && (mod = activeLayer.get(xIndex , yIndex)) != null) {
+
+				return mod;
+
+			}
+
 			return backgroundColorIndexForPixelIndex(xIndex , yIndex);
 
 		}
 
-		ArtboardPalette palette = activeLayersPalette();
+		return visualCompositeLookupAt(xIndex , yIndex , excluded , excludedSet);
+
+	}
+
+	private static boolean isExcluded(Layer layer , Layer excluded , Layer[] excludedSet) {
+
+		if(layer == excluded) return true;
+		if(excludedSet != null) for(Layer x : excludedSet) if(x == layer) return true;
+		return false;
+
+	}
+
+	/**
+	 * Computes the lookup into the visual palette for the composite of the visual layers at {@code (xIndex , yIndex)}, leaving out
+	 * {@code excluded}, whichever layer is active. See {@link #compositeLookupAt(int, int)}.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @param excluded {@link cs.csss.annotation.Nullable @Nullable} layer to leave out of the composite
+	 * @return Lookup into the visual palette for the composited color at {@code (xIndex , yIndex)}.
+	 */
+	@RenderThreadOnly public LookupPixel visualCompositeLookupAt(int xIndex , int yIndex , Layer excluded) {
+
+		return visualCompositeLookupAt(xIndex , yIndex , excluded , null);
+
+	}
+
+	/**
+	 * Computes the lookup into the visual palette for the composite of the visual layers at {@code (xIndex , yIndex)}, leaving out
+	 * {@code excluded} and every layer of {@code excludedSet}, whichever layer is active. See {@link #compositeLookupAt(int, int)}.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @param excluded {@link cs.csss.annotation.Nullable @Nullable} layer to leave out of the composite
+	 * @param excludedSet {@link cs.csss.annotation.Nullable @Nullable} layers to leave out of the composite
+	 * @return Lookup into the visual palette for the composited color at {@code (xIndex , yIndex)}.
+	 */
+	@RenderThreadOnly public LookupPixel visualCompositeLookupAt(int xIndex , int yIndex , Layer excluded , Layer[] excludedSet) {
+
+		LookupPixel composite = visualCompositeOrNull(xIndex , yIndex , excluded , excludedSet);
+		return composite != null ? composite : backgroundColorIndexForPixelIndex(xIndex , yIndex);
+
+	}
+
+	/**
+	 * Computes the lookup into the visual palette for the composite of the visual layers at {@code (xIndex , yIndex)}, or {@code null} if nothing
+	 * visible is there.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 * @return Lookup into the visual palette, or {@code null}.
+	 */
+	@RenderThreadOnly LookupPixel visualCompositeOrNull(int xIndex , int yIndex) {
+
+		return visualCompositeOrNull(xIndex , yIndex , null , null);
+
+	}
+
+	@RenderThreadOnly private LookupPixel visualCompositeOrNull(int xIndex , int yIndex , Layer excluded , Layer[] excludedSet) {
+
+		ArtboardPalette palette = isActiveLayerVisual ? activeLayersPalette() : visualPalette();
 		int channels = palette.channelsPerPixel();
 		boolean hasAlpha = channels % 2 == 0;
 
@@ -582,7 +947,7 @@ public class Artboard implements SCShutDown {
 		//index 0 is the highest rank, so walk the list forward
 		for(VisualLayer layer : visualLayers) {
 
-			if(layer.hiding || layer == excluded) continue;
+			if(layer.hiding || isExcluded(layer , excluded , excludedSet)) continue;
 
 			LayerPixel mod = layer.get(xIndex , yIndex);
 			if(mod == null) continue;
@@ -612,7 +977,7 @@ public class Artboard implements SCShutDown {
 
 		}
 
-		if(composite == null) return backgroundColorIndexForPixelIndex(xIndex , yIndex);
+		if(composite == null) return null;
 		if(!blended) return topContributor;
 		return palette.putOrGetColors(composite);
 
@@ -646,6 +1011,154 @@ public class Artboard implements SCShutDown {
 			indexTexture.putSubImage(leftX , y , width , 1 , row);
 
 		}
+
+		//a visual layer can change while a nonvisual layer is active, as when an undo reaches it, so the art under the values follows
+		if(!isActiveLayerVisual && underlay.texture != null && !underlay.stale) refreshUnderlay(leftX , bottomY , width , height);
+
+	}
+
+	/**
+	 * Recomposites the visual layers into the underlay drawn beneath an active nonvisual layer's values, in the given region, which must lie
+	 * within this artboard.
+	 */
+	@RenderThreadOnly private void refreshUnderlay(int leftX , int bottomY , int width , int height) {
+
+		LookupPixel[][] row = new LookupPixel[1][width];
+		for(int y = bottomY ; y < bottomY + height ; y++) {
+
+			for(int col = 0 ; col < width ; col++) row[0][col] = visualCompositeLookupAt(leftX + col , y , null);
+			underlay.texture.putSubImage(leftX , y , width , 1 , row);
+
+		}
+
+	}
+
+	/**
+	 * Takes {@code hidden} out of the art drawn beneath an active nonvisual layer's values, in the given region, without changing any layer,
+	 * so contents lifted from visual layers appear picked up. {@link #refreshImage(int, int, int, int)} puts them back. Does nothing while
+	 * a visual layer is active, since there is no underlay then.
+	 *
+	 * @param leftX left x index of the region, which must lie within this artboard
+	 * @param bottomY bottom y index of the region
+	 * @param width width of the region
+	 * @param height height of the region
+	 * @param hidden layers to leave out of the composite
+	 * @param mask {@link cs.csss.annotation.Nullable @Nullable} which positions of the region to leave them out of, indexed
+	 * 			   {@code [row][column]}, or {@code null} for all of them
+	 */
+	@RenderThreadOnly public void hideFromUnderlay(int leftX , int bottomY , int width , int height , Layer[] hidden , boolean[][] mask) {
+
+		if(isActiveLayerVisual) return;
+
+		IndexTexture texture = underlayTexture();
+		LookupPixel[][] row = new LookupPixel[1][width];
+		for(int y = 0 ; y < height ; y++) {
+
+			for(int x = 0 ; x < width ; x++) {
+
+				row[0][x] = visualCompositeLookupAt(leftX + x , bottomY + y , null , mask == null || mask[y][x] ? hidden : null);
+
+			}
+
+			texture.putSubImage(leftX , bottomY + y , width , 1 , row);
+
+		}
+
+	}
+
+	/**
+	 * Returns the texture holding the visual composite to draw beneath an active nonvisual layer's values, made and filled first if it is
+	 * missing or stale. Only meaningful while a nonvisual layer is active.
+	 *
+	 * @return The underlay texture.
+	 */
+	@RenderThreadOnly IndexTexture underlayTexture() {
+
+		if(underlay.texture == null) {
+
+			underlay.texture = new IndexTexture();
+			underlay.texture.initialize(width() , height() , true);
+
+		}
+
+		if(underlay.stale) {
+
+			underlay.stale = false;
+			refreshUnderlay(0 , 0 , width() , height());
+
+		}
+
+		return underlay.texture;
+
+	}
+
+	/**
+	 * Draws this artboard with the shader's pass variables already set: the visual composite, then, while a nonvisual layer is active, its
+	 * values over it.
+	 *
+	 * @param shader the shader to draw with
+	 * @param camera {@link cs.csss.annotation.Nullable @Nullable} camera passed on to {@link #draw(SCOrthographicCamera)}
+	 */
+	@RenderThreadOnly void drawWithUnderlay(CSSSShader shader , SCOrthographicCamera camera) {
+
+		if(!isActiveLayerVisual) {
+
+			ArtboardPalette art = visualPalette().displayed();
+			art.activate();
+			shader.updateTextures(art , underlayTexture());
+			shader.activate();
+			draw(null);
+
+		}
+
+		ArtboardPalette palette = activeLayersPalette().displayed();
+		palette.activate();
+		shader.updateTextures(palette , indexTexture());
+		shader.activate();
+		draw(camera);
+
+	}
+
+	/**
+	 * Returns the level built on this artboard.
+	 *
+	 * @return The level, or {@code null} if this artboard has none.
+	 */
+	public LevelMap levelMap() {
+
+		return levelMap;
+
+	}
+
+	/**
+	 * Sets the level built on this artboard. The level's tiles aren't drawn or taken out here.
+	 *
+	 * @param levelMap a level made for this artboard, or {@code null}
+	 */
+	public void levelMap(LevelMap levelMap) {
+
+		this.levelMap = levelMap;
+
+	}
+
+	/**
+	 * Returns whether any tile is placed in this artboard.
+	 *
+	 * @return Whether a layer of this artboard has a placement.
+	 */
+	public boolean hasPlacedTiles() {
+
+		for(int i = 0 ; i < visualLayers.size() ; i++) if(visualLayers.get(i).numberPlacements() > 0) return true;
+		return false;
+
+	}
+
+	/**
+	 * Returns whether {@code layer} is a visual layer of this artboard.
+	 */
+	boolean hasLayer(Layer layer) {
+
+		return visualLayers.contains(layer);
 
 	}
 
@@ -685,39 +1198,6 @@ public class Artboard implements SCShutDown {
 
 	}
 
-	/**
-	 * Puts a given color at a region within this artboard, blending colors with lower ranked layers if needed.
-	 *
-	 * @param leftX the left x coordinate of the pixel region to modify
-	 * @param bottomY the bottom y coordinate of the pixel region to modify
-	 * @param width the width of the region to modify
-	 * @param height the height of the region to modify
-	 * @param value the pixel value to store
-	 * @throws NullPointerException if {@code value} is <code>null</code>
-	 */
-	@RenderThreadOnly public void putColorInImage3(int leftX , int bottomY , int width , int height , Pixel value) {
-
-		Objects.requireNonNull(value);
-
-		if(value instanceof LookupPixel asLookup) putColorInImage(leftX , bottomY , width , height , asLookup);
-		else if(value instanceof ColorPixel asColor) putColorInImage(leftX , bottomY , width , height , asColor);
-
-	}
-		
-	/**
-	 * Places the color described by {@code value} in this artboard at every pixel in the region described by {@code position}.
-	 * 
-	 * @param position region descriptor whose coordinates will be used for the region to be modified in this artboard
-	 * @param value the value to be stored in this artboard at the region described by {@code position}
-	 * @throws NullPointerException if either of {@code position, value} is <code>null</code>.
-	 */
-	@RenderThreadOnly public void putColorInImage3(CorrectedResult position , Pixel value) {
-		
-		alive(position, value);
-		putColorInImage3(position.leftX() , position.bottomY() , position.width() , position.height(), value);
-		
-	}
-	
 	/**
 	 * Puts a single color at a region of the image. This method does logic for layers as well, only writing to the artboard when logic to
 	 * do so permits.  
@@ -849,9 +1329,28 @@ public class Artboard implements SCShutDown {
 		assert bottomY >= 0 && bottomY < height() : bottomY + " is an invalid y index";
 
 		if(activeLayer().hiding() || activeLayer().locked()) return;
-		
-		storeLookupPixelsInLayer(values , leftX , bottomY , width , height);
+
+		storeLookupPixelsInLayer(activeLayer , values , leftX , bottomY , width , height);
 		refreshImage(leftX , bottomY , width , height);
+
+	}
+
+	/**
+	 * Puts a 2D array of values into {@code layer}, which need not be the active layer or shown. Only the layer's data changes, so the
+	 * caller must {@linkplain #refreshImage(int, int, int, int) refresh} the region afterward. {@code null} values are skipped, and
+	 * nothing is written if {@code layer} is locked.
+	 *
+	 * @param layer a layer of this artboard
+	 * @param leftX left x coordinate
+	 * @param bottomY bottom y coordinate
+	 * @param width width of the region
+	 * @param height height of the region
+	 * @param values 2D array of pixel values, indexed {@code [row][column]} from the bottom left
+	 */
+	public void putColorsInLayer(Layer layer , int leftX , int bottomY , int width , int height , LookupPixel[][] values) {
+
+		if(layer.locked()) return;
+		storeLookupPixelsInLayer(layer , values , leftX , bottomY , width , height);
 
 	}
 	
@@ -933,8 +1432,8 @@ public class Artboard implements SCShutDown {
 			
 		}
 
-		putColorInImage3(leftX , bottomY , width , height , pixel);
-		
+		putColorInImage2(leftX , bottomY , width , height , pixel);
+
 	}
 	
 	/**
@@ -955,9 +1454,34 @@ public class Artboard implements SCShutDown {
 	 */
 	public void replace(int leftX , int bottomY , int width , int height , LookupPixel[][] pixels) {
 		
-		Objects.requireNonNull(pixels);		
+		Objects.requireNonNull(pixels);
 		checkParameters(leftX, bottomY, width, height);
-		
+
+		replaceInLayer(activeLayer , leftX , bottomY , width , height , pixels);
+		refreshImage(leftX , bottomY , width , height);
+
+	}
+
+	/**
+	 * Performs a bulk replace operation on {@code layer}, which need not be the active layer or shown. For each index of {@code pixels},
+	 * a {@code null} pixel removes the layer's modification there and any other pixel is put there. Only the layer's data changes, so the
+	 * caller must {@linkplain #refreshImage(int, int, int, int) refresh} the region afterward.
+	 *
+	 * @param layer a layer of this artboard
+	 * @param leftX left x coordinate of the region
+	 * @param bottomY bottom y coordinate of the region
+	 * @param width width of the region
+	 * @param height height of the region
+	 * @param pixels 2D array of pixels, indexed {@code [row][column]} from the bottom left
+	 * @throws NullPointerException if {@code pixels} is {@code null}.
+	 * @throws IllegalArgumentException if {@code width} or {@code height} is not positive.
+	 * @throws IndexOutOfBoundsException if the region is out of bounds for this artboard.
+	 */
+	public void replaceInLayer(Layer layer , int leftX , int bottomY , int width , int height , LookupPixel[][] pixels) {
+
+		Objects.requireNonNull(pixels);
+		checkParameters(leftX, bottomY, width, height);
+
 		for(int row = 0 ; row < height ; row++) for(int col = 0 ; col < width ; col++) {
 
 			int artboardX = leftX + col , artboardY = bottomY + row;
@@ -965,13 +1489,11 @@ public class Artboard implements SCShutDown {
 
 			if(x == null) {
 
-				if(activeLayer.containsModificationTo(artboardX, artboardY)) activeLayer.remove(artboardX , artboardY);
+				if(layer.containsModificationTo(artboardX, artboardY)) layer.remove(artboardX , artboardY);
 
-			} else putInActiveLayer(x, artboardX , artboardY);
+			} else layer.put(layerPixelFor(x , artboardX , artboardY));
 
 		}
-
-		refreshImage(leftX , bottomY , width , height);
 
 	}
 	
@@ -1554,10 +2076,12 @@ public class Artboard implements SCShutDown {
 	 * @param layer the new active layer
 	 */
 	public void setActiveLayer(Layer layer) {
-		
+
+		//visual layers may have changed since a nonvisual layer was last active, so the art under the values is composited again
+		if(layer instanceof NonVisualLayer && isActiveLayerVisual) underlay.stale = true;
 		this.activeLayer = layer;
 		isActiveLayerVisual = activeLayer instanceof VisualLayer;
-	
+
 	}
 
 	/**
@@ -1658,8 +2182,7 @@ public class Artboard implements SCShutDown {
 		
 		if(activeLayer() == null) return;
 		
-		LayerPixel pixel = new LayerPixel(xPosition , yPosition , source.lookupX() , source.lookupY());
-		activeLayer().put(pixel);
+		activeLayer().put(layerPixelFor(source , xPosition , yPosition));
 		
 	}
 	
@@ -1729,11 +2252,14 @@ public class Artboard implements SCShutDown {
 			int artboardX = leftX + col;
 			int artboardY = bottomY + row;
 			
-			if(source[col][row] == null) { 
-				
+			//indexed [row][column] like every other region array, such as getRegionOfLayerPixels
+			LookupPixel pixel = source[row][col];
+
+			if(pixel == null) {
+
 				if(activeLayer.containsModificationTo(artboardX , artboardY)) activeLayer.remove(artboardX , artboardY);
-								
-			} else activeLayer.put(new LayerPixel(artboardX , artboardY , source[col][row].lookupX() , source[col][row].lookupY()));
+
+			} else activeLayer.put(layerPixelFor(pixel , artboardX , artboardY));
 			
 		}
 		
@@ -1907,7 +2433,7 @@ public class Artboard implements SCShutDown {
 		
 		LayerPixel pixel = activeLayer.get(xIndex, yIndex);
 		if(pixel == null) return false;
-		if(someColor instanceof LookupPixel asLookup) return someColor.compareTo(asLookup) == 0;
+		if(someColor instanceof LookupPixel asLookup) return pixel.compareTo(asLookup) == 0;
 		else if(someColor instanceof ColorPixel asColor) {
 			
 			LookupPixel indices = activeLayer.palette.getIndicesOfColor(asColor);			
@@ -2091,7 +2617,7 @@ public class Artboard implements SCShutDown {
 		for(int i = visualLayers.size() - 1 ; i  >= 0 ; i--) {
 
 			VisualLayer x = visualLayers.get(i);
-			if(!x.hiding) x.resetLines(this);
+			if(!x.hiding) x.showObjects(this);
 
 		}
 
@@ -2460,21 +2986,39 @@ public class Artboard implements SCShutDown {
 	 */
 	@RenderThreadOnly public void removePixels(int leftX , int bottomY , int width , int height) {
 
-		Layer active = activeLayer;
 		//the texture must not change if the layer can't
-		if(active.locked()) return;
+		if(activeLayer.locked()) return;
+
+		removePixelsFrom(activeLayer , leftX , bottomY , width , height);
+
+		//one refresh for the region rather than one upload per pixel
+		refreshImage(leftX , bottomY , width , height);
+
+	}
+
+	/**
+	 * Removes all pixels of {@code layer} in the region starting from {@code (leftX , bottomY)} and extending {@code width} right and
+	 * {@code height} up. The layer need not be the active layer or shown. Only the layer's data changes, so the caller must
+	 * {@linkplain #refreshImage(int, int, int, int) refresh} the region afterward. Nothing is removed if the layer is locked.
+	 *
+	 * @param layer a layer of this artboard
+	 * @param leftX left x coordinate of the region
+	 * @param bottomY bottom y coordinate of the region
+	 * @param width width of the region
+	 * @param height height of the region
+	 */
+	@RenderThreadOnly public void removePixelsFrom(Layer layer , int leftX , int bottomY , int width , int height) {
+
+		if(layer.locked()) return;
 
 		RegionIterator iter = Artboards.region(leftX, bottomY, width, height);
 		RegionPosition x;
 		while(iter.hasNext()) {
 
 			x = iter.next();
-			if(active.containsModificationTo(x.col() , x.row())) active.remove(x.col() , x.row());
+			if(layer.containsModificationTo(x.col() , x.row())) layer.remove(x.col() , x.row());
 
 		}
-
-		//one refresh for the region rather than one upload per pixel
-		refreshImage(leftX , bottomY , width , height);
 
 	}
 	
@@ -2699,6 +3243,18 @@ public class Artboard implements SCShutDown {
     }
 
     /**
+     * Creates a new curve with the given color in the active layer of this artboard.
+     * 
+     * @param color color to make the curve
+     * @return Resulting curve.
+     */
+    public CurveLine newCurveLine(ColorPixel color) {
+
+    	return activeLayer.lines.newCurveLine(color);
+
+    }
+
+    /**
      * Returns an iterator over the linear lines of the current layer.
      * 
      * @return {@link Iterator} of {@link LinearLine}s for the current layer.
@@ -2782,11 +3338,16 @@ public class Artboard implements SCShutDown {
     	
     }
 
-    public int numberBezierLines() {
+    /**
+     * Returns the number of lines shaped by control points, bezier lines and curves, in all layers of this artboard.
+     * 
+     * @return Number of point lines.
+     */
+    public int numberPointLines() {
     	
     	int number = 0;
-    	for(VisualLayer x : visualLayers) number += x.bezierLinesStream().count();
-    	for(NonVisualLayer x : nonVisualLayers) number += x.bezierLinesStream().count();    	
+    	for(VisualLayer x : visualLayers) number += x.pointLinesStream().count();
+    	for(NonVisualLayer x : nonVisualLayers) number += x.pointLinesStream().count();    	
     	return number;
     	
     }
@@ -2860,18 +3421,28 @@ public class Artboard implements SCShutDown {
 		
 	}
 
-	private void storeLookupPixelsInLayer(LookupPixel[][] region , int leftX, int bottomY, int width, int height) {
+	/*
+	 * Returns source if it is a layer pixel at the given position, or else a new layer pixel there with source's lookup. Putting back the
+	 * same pixel objects, as undoing does with the regions it saved, lets shapes and lines recognize the pixels they drew.
+	 */
+	private static LayerPixel layerPixelFor(LookupPixel source , int x , int y) {
+
+		if(source instanceof LayerPixel asLayerPixel && asLayerPixel.textureX == x && asLayerPixel.textureY == y) return asLayerPixel;
+		return new LayerPixel(x , y , source.lookupX() , source.lookupY());
+
+	}
+
+	private void storeLookupPixelsInLayer(Layer active , LookupPixel[][] region , int leftX, int bottomY, int width, int height) {
 
 		RegionIterator regionIter = Artboards.region(0 , 0 , width, height);
-		Layer active = activeLayer;
-		
+
 		RegionPosition next;
 		while(regionIter.hasNext()) {
 
 			next = regionIter.next();
 			LookupPixel pixel = region[next.row()][next.col()];
 			if(pixel == null) continue;			
-			active.put(new LayerPixel(leftX + next.col() , bottomY + next.row() , pixel));
+			active.put(layerPixelFor(pixel , leftX + next.col() , bottomY + next.row()));
 						
 		}
 		
@@ -2976,6 +3547,17 @@ public class Artboard implements SCShutDown {
 	}
 	
 	/**
+	 * Returns the origin and tags of this artboard. A shallow copy returns its source's.
+	 *
+	 * @return The frame data of this artboard.
+	 */
+	public FrameData frameData() {
+
+		return frameData;
+
+	}
+
+	/**
 	 * Returns whether this artboard is a shallow copy of some other artboard.
 	 * 
 	 * @return Whether this artboard is a shallow copy of some other artboard.
@@ -2987,31 +3569,26 @@ public class Artboard implements SCShutDown {
 	}
 
 	/**
-	 * Shows all lines in this artboard that are in visual layers if the active layer is visual, or shows the lines in the active layer 
-	 * only if it is nonvisual.
+	 * Puts back or draws the shapes and lines of every layer that isn't hidden. Pixels withdrawn by {@link #withdrawAllObjects()} come back
+	 * as they were.
 	 */
-	@RenderThreadOnly public void showAllLines() {
+	@RenderThreadOnly public void showAllObjects() {
 	
-		if(isActiveLayerVisual) {
+		forAllLayers(layer -> {
 			
-			visualLayers.stream()
-				.filter(layer -> !layer.hiding())
-				.forEach(layer -> layer.linesIterator().forEachRemaining(line -> line.reset(this, layer)));			
+			if(!layer.hiding()) layer.showObjects(this);
 			
-		} else {
-			
-			if(!activeLayer.hiding()) activeLayer.linesIterator().forEachRemaining(line -> line.reset(this, activeLayer));
-						
-		}
+		});
 		
 	}
 	
 	/**
-	 * Puts all mods from all lines in all layers back in the artboard, even if those layers or lines are hidden.
+	 * Takes the pixels of every shape and line out of every layer, even hidden ones, giving back what they covered. Used before the layers'
+	 * pixels are saved, copied or moved.
 	 */
-	@RenderThreadOnly public void undoAllLines() {
+	@RenderThreadOnly public void withdrawAllObjects() {
 		
-		forAllLayers(layer -> layer.forEachLine(line -> line.putModsInArtboard(this , layer)));
+		forAllLayers(layer -> layer.withdrawObjects(this));
 				
 	}
 
@@ -3026,6 +3603,7 @@ public class Artboard implements SCShutDown {
 		if(!isShallowCopy()) {
 
 			indexTexture.shutDown();
+			if(underlay.texture != null) underlay.texture.shutDown();
 			forAllLayers(layer -> layer.shutDown());
 
 		}

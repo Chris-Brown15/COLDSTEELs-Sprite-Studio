@@ -10,7 +10,7 @@ public class FloatReference {
 	/**
 	 * Creates a new float reference with the given value.
 	 * 
-	 * @param value — initial value of this float reference
+	 * @param value â€” initial value of this float reference
 	 */
 	public FloatReference(float value) {
 
@@ -39,7 +39,7 @@ public class FloatReference {
 	/**
 	 * Adds {@code addend} to this float.
 	 * 
-	 * @param addend — an amount to add to this float
+	 * @param addend â€” an amount to add to this float
 	 */	
 	public void add(float addend) {
 		
@@ -50,7 +50,7 @@ public class FloatReference {
 	/**
 	 * Subtracts {@code subtrahend} from this float.
 	 * 
-	 * @param addend — an amount to subtract from this float
+	 * @param addend â€” an amount to subtract from this float
 	 */	
 	public void sub(float subtrahend) {
 		
@@ -61,7 +61,7 @@ public class FloatReference {
 	/**
 	 * Multiplies this float by {@code factor}.
 	 * 
-	 * @param factor — an amount to multiply this float by
+	 * @param factor â€” an amount to multiply this float by
 	 */
 	public void mul(float factor) {
 		
@@ -72,7 +72,7 @@ public class FloatReference {
 	/**
 	 * Divides this float by {@code divisor}.
 	 * 
-	 * @param divisor — an amount to divide this float by
+	 * @param divisor â€” an amount to divide this float by
 	 */
 	public void div(float divisor) {
 		
@@ -83,7 +83,7 @@ public class FloatReference {
 	/**
 	 * Sets this float value to {@code newValue}.
 	 * 
-	 * @param newValue — new value for this float
+	 * @param newValue â€” new value for this float
 	 */
 	public void set(float newValue) {
 		

@@ -24,8 +24,8 @@ import cs.csss.annotation.RenderThreadOnly;
 	/**
 	 * Creates a new modifying brush.
 	 * 
-	 * @param tooltip — tooltip for this brush
-	 * @param stateful — whether this brush is stateful
+	 * @param tooltip â€” tooltip for this brush
+	 * @param stateful â€” whether this brush is stateful
 	 */
 	public CSSSModifyingBrush(String tooltip , boolean stateful) {
 		
@@ -37,10 +37,10 @@ import cs.csss.annotation.RenderThreadOnly;
 	 * Modifies {@code xIndex} and {@code yIndex} such that they locate the bottom left corner of a region. The third value of the array
 	 * is a square size value.
 	 * 
-	 * @param xIndex — x index of a clicked pixel
- 	 * @param yIndex — y index of a clicked pixel
- 	 * @param artboardWidth — width of the artboard
- 	 * @param artboardHeight — height of the artboard
+	 * @param xIndex â€” x index of a clicked pixel
+ 	 * @param yIndex â€” y index of a clicked pixel
+ 	 * @param artboardWidth â€” width of the artboard
+ 	 * @param artboardHeight â€” height of the artboard
 	 * @return Array containing four values, {@code xIndex}, {@code yIndex}, width, and height. The indices point to the lower left pixel of
 	 *  	   a region, and width and height are the number of pixels to extend this region.
 	 */
@@ -92,7 +92,7 @@ import cs.csss.annotation.RenderThreadOnly;
 	/**
 	 * Sets the radius of this brush.
 	 * 
-	 * @param radius — new radius of this brush
+	 * @param radius â€” new radius of this brush
 	 */
 	public void radius(int radius) {
 		

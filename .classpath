@@ -1,39 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <classpath>
-	<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
-	<classpathentry kind="src" path="src"/>
-	<classpathentry kind="src" path="STEELs-Sprites-Java/src"/>
-	<classpathentry kind="lib" path="libs/docs/jython-standalone-2.7.4-javadoc.jar"/>
-	<classpathentry kind="lib" path="libs/docs/lwjgl-stb-sources.jar"/>
-	<classpathentry kind="lib" path="libs/docs/steamworks4j-1.9.0-sources.jar"/>
-	<classpathentry kind="lib" path="libs/docs/STEEL Core.jar"/>
-	<classpathentry kind="lib" path="libs/joml-1.10.7.jar"/>
-	<classpathentry kind="lib" path="libs/joml-primitives-1.10.0.jar"/>
-	<classpathentry kind="lib" path="libs/jython-standalone-2.7.4.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-freetype.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-glfw.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-harfbuzz.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-lz4.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-nanovg.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-nuklear.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-openal.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-opengl.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-stb.jar"/>
-	<classpathentry kind="lib" path="libs/lwjgl-tinyfd.jar"/>
-	<classpathentry kind="lib" path="libs/lwjglx-debug-1.0.0.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-freetype-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-glfw-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-harfbuzz-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-lz4-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-nanovg-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-nuklear-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-openal-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-opengl-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-stb-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/natives/lwjgl-tinyfd-natives-windows.jar"/>
-	<classpathentry kind="lib" path="libs/steamworks4j-1.9.0.jar"/>
-	<classpathentry kind="lib" path="libs/STEEL Core.jar"/>
-	<classpathentry kind="output" path="bin"/>
+	<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-25">
+		<attributes>
+			<attribute name="maven.pomderived" value="true"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry including="**/*.java" kind="src" output="target/classes" path="src">
+		<attributes>
+			<attribute name="optional" value="true"/>
+			<attribute name="maven.pomderived" value="true"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry kind="con" path="org.eclipse.m2e.MAVEN2_CLASSPATH_CONTAINER">
+		<attributes>
+			<attribute name="maven.pomderived" value="true"/>
+		</attributes>
+	</classpathentry>
+	<classpathentry kind="output" path="target/classes"/>
 </classpath>

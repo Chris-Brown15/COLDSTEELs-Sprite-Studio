@@ -1,18 +1,21 @@
 package cs.csss.engine;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Supplier;
 
-import sc.core.graphics.SCOpenGLRenderer;
+import sc.core.graphics.SCRenderer;
 
 /**
  * Sprite Studio's access point to the renderer. All code should post to the renderer through this class rather than through
- * {@link SCOpenGLRenderer} directly.
+ * {@link SCRenderer} directly.
  * <p>
- * 	When the renderer runs in its own thread, {@link SCOpenGLRenderer} always queues posted code. Code already running on the render
+ * 	When the renderer runs in its own thread, {@link SCRenderer} always queues submitted code. Code already running on the render
  * 	thread that posts more code and waits on the result would wait forever, because the queued code can only run after the current code
  * 	finishes. Much of Sprite Studio does exactly that, because it was written against the single threaded renderer, which runs posted
  * 	code immediately. This class restores that behavior: code posted from the render thread runs immediately, and code posted from any
@@ -24,9 +27,12 @@ import sc.core.graphics.SCOpenGLRenderer;
  */
 public final class CSSSRenderer {
 
-	private final SCOpenGLRenderer renderer;
+	private final SCRenderer renderer;
 
 	private final Thread renderThread;
+
+	//how many times each key was posted from outside the render thread without its code being invoked yet
+	private final Map<Integer , Integer> queuedKeys = new ConcurrentHashMap<>();
 
 	/**
 	 * Creates a renderer wrapping {@code renderer}.
@@ -34,14 +40,14 @@ public final class CSSSRenderer {
 	 * @param renderer the renderer of the display
 	 * @throws NullPointerException if {@code renderer} is <code>null</code>.
 	 */
-	CSSSRenderer(SCOpenGLRenderer renderer) {
+	CSSSRenderer(SCRenderer renderer) {
 
 		this.renderer = Objects.requireNonNull(renderer);
 
 		try {
 
 			//in single threaded mode, this is the calling thread
-			renderThread = renderer.make(Thread::currentThread).get();
+			renderThread = renderer.submit((Callable<Thread>) Thread::currentThread).get();
 
 		} catch (InterruptedException | ExecutionException e) {
 
@@ -70,9 +76,10 @@ public final class CSSSRenderer {
 	 */
 	public Future<?> post(Runnable code) {
 
-		if(!isRenderThread()) return renderer.post(code);
+		if(code == null) return CompletableFuture.completedFuture(null);
+		if(!isRenderThread()) return renderer.submit(code);
 
-		if(code != null) code.run();
+		code.run();
 		return CompletableFuture.completedFuture(null);
 
 	}
@@ -87,9 +94,20 @@ public final class CSSSRenderer {
 	 */
 	public Future<?> post(int key , Runnable code) {
 
-		if(!isRenderThread()) return renderer.post(key , code);
+		if(code == null) return CompletableFuture.completedFuture(null);
+		if(!isRenderThread()) {
 
-		if(code != null) code.run();
+			queuedKeys.merge(key , 1 , Integer::sum);
+			return renderer.submit(() -> {
+
+				queuedKeys.computeIfPresent(key , (_ , count) -> count == 1 ? null : count - 1);
+				code.run();
+
+			});
+
+		}
+
+		code.run();
 		return CompletableFuture.completedFuture(null);
 
 	}
@@ -103,7 +121,7 @@ public final class CSSSRenderer {
 	 */
 	public <T> Future<T> make(Supplier<T> constructor) {
 
-		if(!isRenderThread()) return renderer.make(constructor);
+		if(!isRenderThread()) return renderer.submit((Callable<T>) constructor::get);
 
 		return CompletableFuture.completedFuture(Objects.requireNonNull(constructor).get());
 
@@ -117,7 +135,7 @@ public final class CSSSRenderer {
 	 */
 	public boolean isInQueue(int key) {
 
-		return renderer.isInQueue(key);
+		return queuedKeys.containsKey(key);
 
 	}
 
@@ -126,7 +144,7 @@ public final class CSSSRenderer {
 	 *
 	 * @return The underlying renderer.
 	 */
-	public SCOpenGLRenderer underlying() {
+	public SCRenderer underlying() {
 
 		return renderer;
 

@@ -23,9 +23,9 @@ import cs.csss.project.VisualLayer;
 	/**
 	 * Creates a switch to visual layer event.
 	 * 
-	 * @param artboard — an artboard
-	 * @param project — the project
-	 * @param newActiveLayer — the new active visual layer
+	 * @param artboard â€” an artboard
+	 * @param project â€” the project
+	 * @param newActiveLayer â€” the new active visual layer
 	 */
 	public SwitchToVisualLayerEvent(Artboard artboard , CSSSProject project , VisualLayer newActiveLayer) {
 		

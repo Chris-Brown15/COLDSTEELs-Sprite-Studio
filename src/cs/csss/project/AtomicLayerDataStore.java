@@ -43,8 +43,8 @@ public class AtomicLayerDataStore implements LayerDataStore {
 		
 		AtomicReferenceArray<LayerPixel> col = image.get(putThis.textureY);
 		int x = putThis.textureX;
-		if(col.get(x) == null) mods.incrementAndGet();
-		col.set(x , putThis);
+		//one atomic swap, so two threads putting at the same empty position can't both count it
+		if(col.getAndSet(x , putThis) == null) mods.incrementAndGet();
 				
 	}
 

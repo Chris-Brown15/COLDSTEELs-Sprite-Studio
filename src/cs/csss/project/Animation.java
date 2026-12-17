@@ -1,62 +1,44 @@
 package cs.csss.project;
 
-import static org.lwjgl.opengl.GL30C.GL_SCISSOR_TEST;
-import static org.lwjgl.opengl.GL11C.glEnable;
-import static org.lwjgl.opengl.GL30C.glScissor;
-import static org.lwjgl.opengl.GL11C.glDisable;
-
 import java.util.Objects;
-import java.util.Vector;
 import java.util.function.Consumer;
-import java.util.function.DoubleSupplier;
-import java.util.function.IntConsumer;
-import java.util.function.IntSupplier;
 
 import org.joml.Matrix4f;
 
 import cs.bringover.cs.core.utils.data.FloatConsumer;
 import cs.bringover.cs.core.utils.data.FloatSupplier;
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.editor.ui.AnimationPanel;
 import cs.csss.misc.utils.ThrowingConsumer;
 import cs.csss.utils.FloatReference;
-import sc.core.graphics.SCOrthographicCamera;
-import sc.core.utils.SCIntReferencer;
 import sc.core.utils.SCTimer;
 
 /**
  * Container for all information needed to create and edit animations.
  * 
  * <p>
- * 	Animations are collections of {@link cs.csss.project.AnimationFrame AnimationFrame}s contain an artboard and a time. There are two basic
- * 	ways animations can swap their frames. The first is by time. In this mode, each frame has a set number of milliseconds it will be the 
- * 	current frame, and once that time has elapsed, the timer will restart and the the next frame is set as the current frame. Alternatively,
- * 	frames can be swapped by updates. In this mode, an update method is called every program frame, and for each invokation, a counter is 
- * 	incremented. Once the counter reaches the current frame's number of updates, the counter is reset and the next frame is moved to.
+ * 	Animations are collections of {@link cs.csss.project.AnimationFrame AnimationFrame}s, each an artboard and a time in milliseconds. Each
+ * 	frame is the current frame for its time, then the timer restarts and the next frame becomes current. There is an animation-wide default
+ * 	time, and frames can have their own.
  * </p>
- * 
+ *
  * <p>
- * 	Additionally, it is possible to specifically set the time or number of updates of an animation frame. This means that while there is an
- * 	animation-wide default, frames can also have a unique value. Further, it is possible to set the swap method for individual frames. This
- * 	means that some frames can be swap by time, and others can be swap by updates.
+ * 	A frame of 0 milliseconds is turned off: it stays in the animation, but playback skips it, as NVQ consumers do. An animation whose frames
+ * 	are all 0 milliseconds doesn't advance.
  * </p>
  * 
  * @author Chris Brown
  * 
  */
-public class Animation {
+public class Animation extends ArtboardSet<AnimationFrame> {
 	
-	private String name;
-	final Vector<AnimationFrame> frames = new Vector<>();
-	
-	//used when the animation runs based on time
-	private FloatReference swapTime = new FloatReference(0);
+	/**
+	 * Default time in milliseconds of a new animation's frames.
+	 */
+	public static final float DEFAULT_FRAME_TIME = 100f;
+
+	private FloatReference swapTime = new FloatReference(DEFAULT_FRAME_TIME);
 	private SCTimer swapTimer = new SCTimer();
-	
-	//used when the animation runs by updates
-	private SCIntReferencer swapOnUpdates = new SCIntReferencer(0);
-	private int currentUpdate = 0;
-	
+
 	private volatile int currentFrame;
 
 	/**
@@ -68,33 +50,18 @@ public class Animation {
 	 * Sets the default time in milliseconds a frame takes. 
 	 */
 	public final FloatConsumer setFrameTime = swapTime::set;
-	
-	/**
-	 * Returns the default time in program updates a frame takes.
-	 */
-	public final IntSupplier getUpdates = swapOnUpdates::get;
-	
-	/**
-	 * sets the default time in program updates a frame takes.
-	 */
-	public final IntConsumer setUpdates = swapOnUpdates::set;
-	
-	private final DoubleSupplier realtimeFrameTime;
-	
-	private AnimationSwapType defaultSwapType = AnimationSwapType.SWAP_BY_TIME;
-	
+
 	private boolean playing = false;
 
- 	Animation(final String name , DoubleSupplier realtimeFrameTime) {
-	
-		this.name = name;	
-		this.realtimeFrameTime = realtimeFrameTime;
-		
+ 	Animation(final String name) {
+
+		super(name);
+
 	}
 
 	int appendArtboard(final Artboard artboard) {
 		
-		frames.add(newFrame(artboard));		
+		frames.add(newPosition(artboard));		
 		//compute the x position the artboard should move to		
 		return (frames.size() - 1) * frameWidth();
 		
@@ -111,22 +78,8 @@ public class Animation {
 		Objects.checkIndex(index , frames.size());
 		//keep the replaced frame's position and timing
 		AnimationFrame replaced = frames.get(index);
-		frames.set(index , new AnimationFrame(artboard , replaced.frames , replaced.time , replaced.swapTypeGetter()));
+		frames.set(index , new AnimationFrame(artboard , replaced.time));
 
-	}
-	
-	/**
-	 * Puts {@code artboard} in this animation at {@code index}.
-	 * 
-	 * @param artboard an artboard to add 
-	 * @param index the index in the animation to add {@code artboard} at
-	 * @throws IndexOutOfBoundsException if {@code index} is invalid as a position to put an artboard at.
-	 */
-	public void putArtboard(final Artboard artboard, final int index) {
-		
-		validateIndex(index);		
-		frames.add(index, newFrame(artboard));
-		
 	}
 	
 	/**
@@ -185,8 +138,10 @@ public class Animation {
 	AnimationFrame removeFrame(int index) {
 
 		validateExistingIndex(index);
-		currentFrame = 0;
-		return frames.remove(index);
+		AnimationFrame removed = frames.remove(index);
+		//the frame after the removed one moves into its index and becomes active; if the last frame was removed, the one before it does
+		currentFrame = Math.max(0 , Math.min(index , frames.size() - 1));
+		return removed;
 		
 	}
 	
@@ -251,13 +206,15 @@ public class Animation {
 	}
 	
 	/**
-	 * Starts playing this animation.
+	 * Starts playing this animation from its current frame.
 	 */
 	public void start() {
-		
+
 		swapTimer.start();
-		currentFrame = 0;
-		currentUpdate = 0;
+		//resumes from the selected frame rather than the first, so pausing and playing again continues where it left off
+		if(currentFrame >= frames.size()) currentFrame = 0;
+		//a turned off frame never shows, so playing starts from the next frame that does
+		if(!frames.isEmpty() && frameDuration(currentFrame) <= 0) advanceFrame();
 		playing = true;
 		
 	}
@@ -292,17 +249,46 @@ public class Animation {
 	public float totalTime() {
 		
 		float time = 0f;
-		for(AnimationFrame frame : frames) { 
-		
-			time += switch(frame.swapType()) {
-				case SWAP_BY_TIME -> frame.time.get();
-				case SWAP_BY_UPDATES -> realtimeFrameTime.getAsDouble() * frame.frames.get();
-			};
-			
-		}
-		
+		for(int i = 0 ; i < frames.size() ; i++) time += frameDuration(i);
 		return time;
-		
+
+	}
+
+	/**
+	 * Returns how many milliseconds the frame at {@code index} lasts. A frame of 0 milliseconds is turned off.
+	 *
+	 * @param index index of a frame
+	 * @return Duration of the frame at {@code index} in milliseconds.
+	 */
+	public float frameDuration(int index) {
+
+		return frames.get(index).time.get();
+
+	}
+
+	/**
+	 * Returns the index of the frame that is showing {@code millis} milliseconds into the animation. Turned off frames never show, and times
+	 * past the end give the last frame that does.
+	 *
+	 * @param millis a time since the start of the animation
+	 * @return Index of the frame showing at {@code millis}, or 0 if this animation is empty or every frame is turned off.
+	 */
+	public int frameIndexAt(float millis) {
+
+		float end = 0f;
+		int lastShown = -1;
+		for(int i = 0 ; i < frames.size() ; i++) {
+
+			float duration = frameDuration(i);
+			if(duration <= 0) continue;
+			end += duration;
+			lastShown = i;
+			if(millis < end) return i;
+
+		}
+
+		return Math.max(0 , lastShown);
+
 	}
 	
 	/**
@@ -313,15 +299,9 @@ public class Animation {
 	public float elapsedTime() {
 		
 		float accum = 0f;
-		for(int i = 0 ; i < currentFrame ; i++) { 
-			
-			accum += switch(frames.get(i).swapType()) {
-				case SWAP_BY_TIME -> frames.get(i).time.get();
-				case SWAP_BY_UPDATES -> realtimeFrameTime.getAsDouble() * frames.get(i).frames.get();
-			};
-			
-		}
-		return accum + (float) swapTimer.elapsedMillis();
+		for(int i = 0 ; i < currentFrame ; i++) accum += frameDuration(i);
+		//pausing resets the timer's start to 0, which would make it read as the current system time
+		return playing ? accum + (float) swapTimer.elapsedMillis() : accum;
 		
 	}
 	
@@ -332,46 +312,30 @@ public class Animation {
 	 */
 	private boolean isCurrentFrameFinished() {
 		
-		AnimationFrame frame = frames.get(currentFrame);
-		return switch(frame.swapType()) {		
-			case SWAP_BY_TIME -> swapTimer.elapsedMillis() >= frame.time.get();
-			case SWAP_BY_UPDATES -> { 
-				
-				currentUpdate++;
-				yield currentUpdate >= frame.frames.get();
-				
-			}
-		};		
-		
+		return swapTimer.elapsedMillis() >= frameDuration(currentFrame);
+
 	}
-	
+
 	/**
-	 * Advances the current frame to the next, either by incrementing the current frame integer or by restarting the animation.
+	 * Moves to the next frame that isn't turned off, wrapping around to the start, and restarts the timer. If every frame is turned off, the
+	 * current frame doesn't change.
 	 */
 	private void advanceFrame() {
-		
-		//advance the current frame and reset the timer, special case of when we are at the last frame, in which case restart.
-		if(currentFrame + 1 == frames.size()) currentFrame = 0;
-		else currentFrame++;		
-		
-		currentUpdate = 0;
+
+		for(int step = 1 ; step <= frames.size() ; step++) {
+
+			int next = (currentFrame + step) % frames.size();
+			if(frameDuration(next) > 0) {
+
+				currentFrame = next;
+				break;
+
+			}
+
+		}
+
 		swapTimer.start();
-		
-	}
-	
-	/**
-	 * Sets the frame at {@code frameIndex} to the specified swap type.
-	 * 
-	 * @param frameIndex � index of a frame
-	 * @param swapType � new swap type for that frame
-	 */
-	public void setFrameSwapType(int frameIndex , AnimationSwapType swapType) {
-		
-		Objects.checkIndex(frameIndex, frames.size());
-		Objects.requireNonNull(swapType);
-		if(swapType == defaultSwapType) frames.get(frameIndex).swapType(this::defaultSwapType);
-		else frames.get(frameIndex).swapType(() -> swapType);
-		
+
 	}
 	
 	/**
@@ -388,71 +352,32 @@ public class Animation {
 	}
 	
 	/**
-	 * This method renders the current frame of the animation, an artboard, on the given UI element.
+	 * Draws the current frame of this animation, an artboard, with the given projection and no view or model transform, so the projection
+	 * maps world coordinates straight to whatever is being drawn to. The animation panel uses this to draw the frame into its preview
+	 * texture.
 	 * 
-	 * <p>
-	 * 	The frames of animations are themselves just artboards. This method will render the current artboard in the given UI element. This
-	 * 	is used for visualization purposes. To accomplish this, the artboard is rendered exactly the same way as it is when it is rendered
-	 * 	outside any UI element. This method additionally translates the rerender so it lies exactly on the ui element where it belongs, and
-	 * 	this method scissors any part of the artboard that is out of bounds.
-	 * </p>
-	 * 
-	 * @param camera � the program's camera
-	 * @param renderOnto � the animation panel, which is where the active frame will be rendered to; this object contains the data needed
-	 * 					   to correctly position the frame
-	 * @param screenHeight � needed because Nuklear's origin is top left but OpenGL represents its points as bottom left, so we need to get 
-	 * 						 the difference to get the bottom left point for the scissor test
+	 * @param projection projection matrix mapping world coordinates to the render target
 	 */
-	@RenderThreadOnly public void renderCurrentFrame(SCOrthographicCamera camera , AnimationPanel renderOnto , int screenHeight) {		
-	
-		AnimationFrame frame = getCurrentFrame();
-		
+	@RenderThreadOnly public void renderCurrentFrame(Matrix4f projection) {
+
+		if(!frames.isEmpty()) renderFrame(currentFrame , projection);
+
+	}
+
+	/**
+	 * Draws the frame at {@code index} the same way as {@link #renderCurrentFrame(Matrix4f) renderCurrentFrame}. The animation panel uses
+	 * this to draw its frame thumbnails.
+	 *
+	 * @param index index of a frame
+	 * @param projection projection matrix mapping world coordinates to the render target
+	 */
+	@RenderThreadOnly public void renderFrame(int index , Matrix4f projection) {
+
+		AnimationFrame frame = getFrame(index);
+
 		if(frame == null) return;
 
-		Matrix4f translationToUIPoint = renderOnto.moveToMatrix();
-		
-		/*
-		 * newZoom here is a camera zoom value applied to the camera when rendering the active frame in the UI element. It allows people to
-		 * zoom into the frame being rendered on the UI element. We also store the original zoom and reset it at the end of this method.
-		 */
-		float newZoom = renderOnto.zoom() , originalZoom = camera.zoom();
-		
-		camera.zoom(newZoom);
-		
-		int[] panelMidpoint = renderOnto.midpointToAnimationFrameSlot();
-		int[] panelDims = renderOnto.dimensionsOfAnimationFrameSlot();
-		int[] panelTopLeft = renderOnto.topLeftPointOfAnimationFrameSlot();
-		
-		//here we compute the world coordinates of the point of the ui element we want to render the active frame in. We'll move the active
-		//frame to that point using these values
-		int worldX = (int) camera.XscreenCoordinateToWorldCoordinate(panelMidpoint[0]);
-		int worldY = (int) camera.YscreenCoordinateToWorldCoordinate(panelMidpoint[1]);
-		
-		//undoes the artboard's previous translation, i.e., moves it back to its place before being moved by the project.
-		translationToUIPoint.translate(-frame.board.midX() + worldX , -frame.board.midY() + worldY, 0);
-		//applies the additional translation people can do when mousing over the ui element
-		translationToUIPoint.translate(renderOnto.xTranslation(), renderOnto.yTranslation(), 0);
-		
-		CSSSShader shader = CSSSProject.currentShader(); 
-		
-		shader.updatePassVariables(camera.projection() , camera.viewTranslation() , translationToUIPoint);
-		
-		camera.zoom(originalZoom);
-		
-		glEnable(GL_SCISSOR_TEST);
-
-		//cuts off parts of the object that are outside the bounds of the group, the random primitives are used to approximately fit
-		//the artboard into the frame as perfectly as possible. this will look the same no matter the window dimensions.
-		glScissor(panelTopLeft[0] , screenHeight - panelTopLeft[1] - panelDims[1] - 5, panelDims[0] + 10 , panelDims[1] - 1);
-		
-		shader.updateTextures(frame.board.activeLayersPalette() , frame.board.indexTexture());
-		shader.activate();
-		frame.board.draw(null);
-		
-		//reupload the camera's original matrices after resetting the zoom to the original zoom.
-		shader.updatePassVariables(camera.projection(), camera.viewTranslation());
-		
-		glDisable(GL_SCISSOR_TEST);
+		frame.board.renderTo(projection);
 		
 	}
 
@@ -497,11 +422,13 @@ public class Animation {
 	 * @param frame � new current frame index
 	 */
 	public void currentFrameIndex(int frame) {
-		
-		currentFrame = frame;
-		
+
+		currentFrame = frames.isEmpty() ? 0 : Math.clamp(frame , 0 , frames.size() - 1);
+		//the new frame gets its full time
+		if(playing) swapTimer.start();
+
 	}
-	
+
 	/**
 	 * Returns the current animation frame index.
 	 * 
@@ -560,63 +487,12 @@ public class Animation {
 		
 	}
 	
-	/**
-	 * Returns the default swap type of this animation. 
-	 * 
-	 * @return The default swap type of this animation.
-	 */
-	public AnimationSwapType defaultSwapType() {
-		
-		return defaultSwapType;
-		
-	}
-
-	/**
-	 * Sets the default swap type of this animation.
-	 *  
-	 * @param swapType � new default swap type
-	 */
-	public void defaultSwapType(AnimationSwapType swapType) {
-		
-		this.defaultSwapType = swapType;
-		
-	}
-	
 	boolean matchesDimensions(Artboard artboard) {
 		
 		return artboard.width() == frameWidth() && artboard.height() == frameHeight();
 		
 	}
 	
-	/**
-	 * Validates {@code index} as a position to insert a frame at, which may be one past the last frame.
-	 */
-	private void validateIndex(final int index) {
-
-		Objects.checkIndex(index, frames.size() + 1);
-
-	}
-
-	/**
-	 * Validates {@code index} as the index of an existing frame.
-	 */
-	private void validateExistingIndex(final int index) {
-
-		Objects.checkIndex(index, frames.size());
-
-	}
-		
-	/**
-	 * Returns the name of this animation.
-	 * 
-	 * @return Name of this animation.
-	 */
-	public String name() {
-		
-		return name;
-		
-	}
-
 	/**
 	 * Sets the frame of the swap time.
 	 * 
@@ -627,17 +503,6 @@ public class Animation {
 		swapTime.set(time);
 		
 	}
-	
-	/**
-	 * Sets the update rate for the swap time.
-	 * 
-	 * @param updates � number of updates per frame for default frames
-	 */
-	public void setUpdates(int updates) {
-	
-		swapOnUpdates.set(updates);
-		
-	}	
 	
 	/**
 	 * Sets the frame at {@code frameIndex}'s time value to {@code time}. This controls the number of milliseconds that frame will last.
@@ -651,26 +516,12 @@ public class Animation {
 		
 		if(time < 0) throw new IllegalArgumentException(time + " is invalid as a time value.");
 		
-		if(time == defaultSwapTime().get()) frames.get(frameIndex).time = this.swapTime;
-		else frames.get(frameIndex).time.set(time);
+		AnimationFrame frame = frames.get(frameIndex);
+		if(time == defaultSwapTime().get()) frame.time = this.swapTime;
+		//a frame still on the shared default gets its own container, otherwise setting it would change every default frame
+		else if(frame.time == this.swapTime) frame.time = new FloatReference(time);
+		else frame.time.set(time);
 		
-	}
-	
-	/**
-	 * Sets the frame at {@code frameIndex}'s updates value to {@code updates}. This controls the number of frames/updates that frame will last. 
-	 * 
-	 * @param frameIndex index of a frame whose time is to be set
-	 * @param updates new number of updates the frame at {@code frameIndex} will last
-	 * @throws IndexOutOfBoundsException if {@code frameIndex} is not a valid frame index for this animation.
-	 * @throws IllegalArgumentException if {@code updates} is negative.
-	 */
-	public void setFrameUpdates(int frameIndex , int updates) {
-
-		if(updates < 0) throw new IllegalArgumentException(updates + " is invalid as an updates value.");
-	
-		if(updates == swapOnUpdates.get()) frames.get(frameIndex).frames = this.swapOnUpdates;
-		else frames.get(frameIndex).frames.set(updates);
-	
 	}
 	
 	/**
@@ -691,26 +542,29 @@ public class Animation {
 	}
 
 	/**
-	 * Sets the frame at {@code frameIndex}'s update value container to equal {@code updatesContainer}. Changes to the refereced value in 
-	 * {@code updatesContainer} will affect the frame at {@code frameIndex}.
-	 * 
-	 * @param frameIndex index of a frame whose update is to be set
-	 * @param timeContainer container for a frames/updates value for the animation frame at {@code frameIndex}
-	 * @throws IndexOutOfBoundsException if {@code frameIndex} is not a valid frame index for this animation.
-	 * @throws NullPointerException if {@code updatesContainer} is <code>null</code>.
+	 * Returns the width of all frames side by side, with no gap. Frames are not assumed to be the same size.
+	 *
+	 * @return Sum of the widths of the frames of this animation.
 	 */
-	public void setFrameUpdates(int frameIndex , SCIntReferencer updatesContainer) {
-		
-		Objects.requireNonNull(updatesContainer);
-		
-		frames.get(frameIndex).frames = updatesContainer;
-				
-	}
-	
 	int getTotalWidth() {
-		
-		return frameWidth() * numberFrames();
-		
+
+		int total = 0;
+		for(AnimationFrame x : frames) total += x.board.width();
+		return total;
+
+	}
+
+	/**
+	 * Returns the height of the tallest frame of this animation.
+	 *
+	 * @return Greatest height of the frames of this animation, or 0 if it has none.
+	 */
+	int getMaxFrameHeight() {
+
+		int max = 0;
+		for(AnimationFrame x : frames) max = Math.max(max , x.board.height());
+		return max;
+
 	}
 	
 	/**
@@ -726,9 +580,9 @@ public class Animation {
 		
 	}
 	
-	private AnimationFrame newFrame(Artboard frame) {
+	@Override protected AnimationFrame newPosition(Artboard frame) {
 		
-		return new AnimationFrame(frame , swapOnUpdates , swapTime , this::defaultSwapType);
+		return new AnimationFrame(frame , swapTime);
 		
 	}
 	
@@ -740,17 +594,6 @@ public class Animation {
 	public FloatReference defaultSwapTime() {
 		
 		return swapTime;
-		
-	}
-
-	/**
-	 * Returns the default swap updates.
-	 * 
-	 * @return The default swap updates.
-	 */
-	public SCIntReferencer defaultUpdateAmount() {
-		
-		return swapOnUpdates;
 		
 	}
 

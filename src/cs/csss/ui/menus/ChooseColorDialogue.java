@@ -114,7 +114,7 @@ public class ChooseColorDialogue extends Dialogue {
 		SCTextEditor alphaEditor = alphaInputRow.new SCTextEditor(maxCharacters , filter);
 
 		//handles immediate mode effects
-		ui.attachedLayout((context) -> {
+		ui.attachedLayout((_) -> {
 			
 			int channels = channelsPerPixel.getAsInt();
 			grayPicker.hasAlpha = channels == 2;

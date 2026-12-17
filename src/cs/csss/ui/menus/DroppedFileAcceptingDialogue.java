@@ -17,7 +17,7 @@ public abstract class DroppedFileAcceptingDialogue extends Dialogue {
 	/**
 	 * Gets the most recently added {@code DroppedFileAcceptingDialogue} and returns to it the given file paths.
 	 * 
-	 * @param paths — paths to pass to the most recent {@code DroppedFileAcceptingDialogue}
+	 * @param paths â€” paths to pass to the most recent {@code DroppedFileAcceptingDialogue}
 	 */
 	public static void acceptDroppedFilePaths(String...paths) {
 		
@@ -45,7 +45,7 @@ public abstract class DroppedFileAcceptingDialogue extends Dialogue {
 	/**
 	 * Accepts file paths that have been dragged into the program.
 	 * 
-	 * @param filepaths — paths to the dropped files
+	 * @param filepaths â€” paths to the dropped files
 	 */
 	public abstract void acceptDroppedFilePath(String... filepaths);
 
@@ -53,7 +53,7 @@ public abstract class DroppedFileAcceptingDialogue extends Dialogue {
 	 * Default implementation of {@link DroppedFileAcceptingDialogue#acceptDroppedFilePath(String...) acceptDroppedFilePath(String...)} which just
 	 * checks for validity of the {@code paths} parameter.
 	 * 
-	 * @param paths — paths passed to the menu
+	 * @param paths â€” paths passed to the menu
 	 */
 	public final void defaultAcceptDroppedFilePath(String...paths) {
 		

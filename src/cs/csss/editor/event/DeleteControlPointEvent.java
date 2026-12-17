@@ -7,7 +7,7 @@ import java.util.Objects;
 
 import org.joml.Vector2f;
 
-import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.project.Artboard;
 
 /**
@@ -16,7 +16,7 @@ import cs.csss.project.Artboard;
 public class DeleteControlPointEvent extends CSSSEvent {
 
 	private final Artboard artboard;
-	private final BezierLine line;
+	private final PointLine line;
 	private final int index;
 	private final Vector2f point;
 	
@@ -29,7 +29,7 @@ public class DeleteControlPointEvent extends CSSSEvent {
 	 * @throws NullPointerException if either {@code artboard} or {@code line} is <code>null</code>.
 	 * @throws IndexOutOfBoundsException if {@code index} is invalid as a control point.
 	 */
-	public DeleteControlPointEvent(Artboard artboard , BezierLine line , int index) {
+	public DeleteControlPointEvent(Artboard artboard , PointLine line , int index) {
 		
 		super(true , false);
 		this.artboard = Objects.requireNonNull(artboard);

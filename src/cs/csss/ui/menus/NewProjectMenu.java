@@ -19,7 +19,6 @@ import sc.core.ui.SCElements.SCUI.SCDynamicRow;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCRadio;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCTextEditor;
 import sc.core.ui.SCElements.SCUI.SCRow;
-import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 
 /**
@@ -32,7 +31,6 @@ public class NewProjectMenu extends Dialogue {
 	private volatile boolean canFinish = false;
 
 	private volatile String projectName;
-	private final SCUserInterface ui;
 	private final SCTextEditor nameInput;
 
 	private final Runnable removeUIOnFinish;
@@ -51,8 +49,7 @@ public class NewProjectMenu extends Dialogue {
 	 */
 	public NewProjectMenu(SCNuklear nuklear) {
 
-		this.ui = new SCUserInterface(nuklear , "New Project" , 0.5f - (0.33f / 2) , 0.5f - (0.33f / 2) , 0.33f , 0.33f);
-		ui.flags = UI_TITLED|UI_BORDERED;
+		super(nuklear , "New Project");
 
 		SCRow nameRow = ui.new SCRow(30).pushWidth(.15f).pushWidth(.8f);
 		nameRow.new SCText("Name:" , TEXT_CENTERED|TEXT_LEFT);
@@ -107,13 +104,7 @@ public class NewProjectMenu extends Dialogue {
 	 	finishAndCancelRow.new SCButton("Finish" , this::finish);
 	 	finishAndCancelRow.new SCButton("Cancel" , this::cancel);
 	 	
-	 	removeUIOnFinish = () -> {
-	 		
-	 		nuklear.removeUserInterface(ui);
-	 		Engine.THE_TEMPORAL.onTrue(() -> true, ui::shutDown);	 		
-	 		super.onFinish();
-	 		
-	 	};
+	 	removeUIOnFinish = this::closeDialogue;
 		
 		Engine.THE_THREADS.submit(() -> {
 			

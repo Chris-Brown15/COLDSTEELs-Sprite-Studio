@@ -14,8 +14,8 @@ public class SetActiveColorEvent extends CSSSEvent {
 	/**
 	 * Creates a set active color event.
 	 * 
-	 * @param editor — the edtior
-	 * @param pixel — a new active color
+	 * @param editor â€” the edtior
+	 * @param pixel â€” a new active color
 	 */
 	public SetActiveColorEvent(final Editor editor , Pixel pixel) {
 

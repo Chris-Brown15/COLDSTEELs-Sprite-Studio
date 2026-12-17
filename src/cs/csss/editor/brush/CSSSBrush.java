@@ -28,8 +28,8 @@ import sc.core.ui.SCElements.SCUI.SCLayout.SCElement;
 
 /**
  * Base class for all brushes. Brushes are representations of tools used by artists to modify and introspect on the artboard. Brushes have
- * their own semantics and rules, and this class, {@linkplain cs.csss.editor.brush.CSSSModifyingBrush ModifyingBrush}, and
- * {@link cs.csss.editor.brush.CSSSSelectingBrush SelectingBrush} unify the brush API.
+ * their own semantics and rules, and this class and {@linkplain cs.csss.editor.brush.CSSSModifyingBrush ModifyingBrush} unify the brush
+ * API. Brush scripts extend one of the two.
  * 
  * @author Chris Brown
  *
@@ -57,9 +57,20 @@ import sc.core.ui.SCElements.SCUI.SCLayout.SCElement;
 	public static int numberBrushes() {
 		
 		return allBrushes.size();
-		
+
 	}
-	
+
+	/**
+	 * Removes {@code brush} from the brushes that have been created, so a script brush that was replaced by another can be collected.
+	 *
+	 * @param brush a brush that is no longer used, or {@code null}, which does nothing
+	 */
+	public static void forget(CSSSBrush brush) {
+
+		if(brush != null) allBrushes.remove(brush);
+
+	}
+
 	/**
 	 * String which is displayed as a tooltip when a brush button is hovered and the tooltip control is pressed.
 	 */

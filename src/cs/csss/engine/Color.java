@@ -15,10 +15,10 @@ public class Color implements ColorPixel {
 	
 	/**
 	 * Creates a color palette pixel from the given values
-	 * @param r — red channel value
-	 * @param g — green channel value
-	 * @param b — blue channel value
-	 * @param a — alpha channel value
+	 * @param r â€” red channel value
+	 * @param g â€” green channel value
+	 * @param b â€” blue channel value
+	 * @param a â€” alpha channel value
 	 */
 	public Color(byte r , byte g , byte b , byte a) {
 

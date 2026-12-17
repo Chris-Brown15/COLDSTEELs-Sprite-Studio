@@ -44,6 +44,33 @@ public class ConfirmationBox extends Dialogue {
 		final Runnable onDecline
 	) {
 	
+		this(nuklear , title , description , xRatio , yRatio , "Confirm" , onConfirm , onDecline);
+		
+	}
+	
+	/**
+	 * Creates a new confirmation box whose confirming button has the given text.
+	 * 
+	 * @param nuklear the Nuklear factory 
+	 * @param title title of this menu
+	 * @param description description within this menu
+	 * @param xRatio x position of the left side of this box as as ratio of the window width; {@code 0 < xRatio < 1}
+	 * @param yRatio y position of the top of this box as as ratio of the window width; {@code 0 < xRatio < 1}
+	 * @param confirmText text of the button that confirms, such as "OK"
+	 * @param onConfirm code to invoke when confirmed
+	 * @param onDecline code to invoke when cancelled
+	 */
+	public ConfirmationBox(
+		SCNuklear nuklear , 
+		final String title , 
+		final String description ,
+		final float xRatio , 
+		final float yRatio , 
+		final String confirmText ,
+		final Runnable onConfirm , 
+		final Runnable onDecline
+	) {
+	
 		this.nuklear = nuklear;
 		ui = new SCUserInterface(nuklear , title , xRatio , yRatio , width , height);
 		ui.flags |= UI_BORDERED|UI_TITLED|UI_UNSCROLLABLE;
@@ -51,7 +78,7 @@ public class ConfirmationBox extends Dialogue {
 		ui.new SCDynamicRow(45).new SCText(description);
 		
 		SCDynamicRow row = ui.new SCDynamicRow(30);
-		row.new SCButton("Confirm" , () -> {
+		row.new SCButton(confirmText , () -> {
 			
 			onConfirm.run();
 			shutDown();

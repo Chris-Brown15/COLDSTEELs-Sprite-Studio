@@ -7,6 +7,7 @@ import java.util.Objects;
 
 import cs.csss.editor.line.Line;
 import cs.csss.project.Artboard;
+import cs.csss.project.Layer;
 
 /**
  * Event used to transfer a line to solely be owned by the given artboard.
@@ -38,7 +39,7 @@ public class TransferLineEvent extends CSSSEvent {
 		if(!present) {
 			
 			artboard.addLine(line);
-			line.reset(artboard);
+			line.reapply(artboard , artboard.activeLayer());
 			
 		}
 
@@ -50,8 +51,13 @@ public class TransferLineEvent extends CSSSEvent {
 
 		if(present) {
 			
-			artboard.removeLine(line);
-			line.putModsInArtboard(artboard);
+			Layer owner = artboard.layerOwningLine(line);
+			if(owner != null) {
+				
+				line.withdraw(artboard , owner);
+				owner.removeLine(line);
+				
+			}
 			
 		}
 		

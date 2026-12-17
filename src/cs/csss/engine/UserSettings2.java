@@ -10,12 +10,17 @@ import java.util.Map.Entry;
 import java.util.Set;
 
 import cs.csss.editor.Editor;
+import cs.csss.editor.RegionLayerMode;
+import cs.csss.editor.RotationStep;
+import cs.csss.editor.SelectionShape;
 import cs.csss.misc.files.CSFile;
 import cs.csss.misc.files.CSFolder;
 import cs.csss.misc.textio.CSTextIO;
+import cs.csss.project.ArtboardLayout;
 import cs.csss.project.CSSSProject;
 import cs.csss.project.IndexTexture;
 import cs.csss.project.io.CTSP2File;
+import cs.csss.project.io.CTSP3File;
 import cs.csss.project.io.CTSPFile;
 
 /**
@@ -28,11 +33,13 @@ class UserSettings2 {
 
 	/**
 	 * Maps names of controls in older settings files to their current names. The old brush size controls had swapped names, so the
-	 * old "Increase Brush Size" key actually shrank the brush.
+	 * old "Increase Brush Size" key actually shrank the brush. The Select Area brush replaced the region brushes and keeps the Move
+	 * Region brush's key.
 	 */
 	private static final Map<String , String> RENAMED_CONTROLS = Map.of(
 		"Increase Brush Size" , "Brush Size Down" ,
-		"Decrease Brush Size" , "Brush Size Up"
+		"Decrease Brush Size" , "Brush Size Up" ,
+		"Move Region Brush Hotkey" , "Select Area Brush Hotkey"
 	);
 	private static final CSFolder directory = CSFolder.getRoot("program");
 
@@ -50,7 +57,15 @@ class UserSettings2 {
 		cameraX 		= "CameraX",
 		cameraY 		= "CameraY" ,
 		cameraZoom		= "CameraZoom" ,
-		currentTheme	= "Theme";
+		currentTheme	= "Theme" ,
+		regionLayerMode = "RegionLayerMode" ,
+		selectionShape = "SelectionShape" ,
+		rotationStep = "RotationStep" ,
+		layoutHorizontalGap = "LayoutHGap" ,
+		layoutLooseHorizontalGap = "LayoutLooseHGap" ,
+		layoutVerticalGap = "LayoutVGap" ,
+		layoutMixLoose = "LayoutMixLoose" ,
+		layoutBigArtboardBelow = "LayoutBigBelow";
 	
 	
 	UserSettings2() {}
@@ -88,7 +103,15 @@ class UserSettings2 {
 				Map.entry(cameraX, cameraTranslation[0]) ,
 				Map.entry(cameraY, cameraTranslation[1]) ,
 				Map.entry(cameraZoom , engine.camera().zoom()) ,
-				Map.entry(currentTheme, themeName)
+				Map.entry(currentTheme, themeName) ,
+				Map.entry(regionLayerMode , Editor.theSelectAreaBrush.layerMode().name()) ,
+				Map.entry(selectionShape , Editor.theSelectAreaBrush.selectionShape().name()) ,
+				Map.entry(rotationStep , Editor.theSelectAreaBrush.rotationStep().name()) ,
+				Map.entry(layoutHorizontalGap , ArtboardLayout.settings().horizontalGap()) ,
+				Map.entry(layoutLooseHorizontalGap , ArtboardLayout.settings().looseHorizontalGap()) ,
+				Map.entry(layoutVerticalGap , ArtboardLayout.settings().verticalGap()) ,
+				Map.entry(layoutMixLoose , ArtboardLayout.settings().mixLoose()) ,
+				Map.entry(layoutBigArtboardBelow , ArtboardLayout.settings().bigArtboardBelow())
 			);
 				
 			writer.putMap("Stats", values, String::toString, String::valueOf);
@@ -111,8 +134,62 @@ class UserSettings2 {
 	}
 	
 	/**
-	 * Reads user setting data from the file and stores in the engine. 
-	 * 
+	 * Reads only the settings that change how exports look, the artboard layout and the size of the checkered background, for the command
+	 * line mode. Nothing else is applied, so the previous project isn't opened, and the command line mode never writes the file.
+	 */
+	void readForCli() {
+
+		if(!Files.exists(Paths.get(directory.getVirtualPath() + fileName))) return;
+
+		try(CSTextIO reader = CSTextIO.createReader(new File(directory.getVirtualPath() + fileName))) {
+
+			Map<String , String> stats = reader.getMap(HashMap::new, String::toString, String::valueOf).map();
+			applyLayout(stats);
+			applyCheckerSize(stats);
+
+		} catch (Exception e) {
+
+			//the defaults are used instead, as when there is no settings file
+			Logging.syserrln("The user settings couldn't be read, so the default layout is used: " + e.getMessage());
+
+		}
+
+	}
+
+	/*
+	 * Sets the artboard layout from the settings. A missing or unreadable value keeps the default.
+	 */
+	private static void applyLayout(Map<String , String> stats) {
+
+		ArtboardLayout.Settings layout = ArtboardLayout.settings();
+		try {
+
+			layout = new ArtboardLayout.Settings(
+				Integer.parseInt(stats.getOrDefault(layoutHorizontalGap , String.valueOf(layout.horizontalGap()))) ,
+				Integer.parseInt(stats.getOrDefault(layoutLooseHorizontalGap , String.valueOf(layout.looseHorizontalGap()))) ,
+				Integer.parseInt(stats.getOrDefault(layoutVerticalGap , String.valueOf(layout.verticalGap()))) ,
+				Boolean.parseBoolean(stats.getOrDefault(layoutMixLoose , String.valueOf(layout.mixLoose()))) ,
+				Boolean.parseBoolean(stats.getOrDefault(layoutBigArtboardBelow , String.valueOf(layout.bigArtboardBelow())))
+			);
+			ArtboardLayout.settings(layout);
+
+		} catch(NumberFormatException e) {}
+
+	}
+
+	/*
+	 * Sets the size of the checkered background's squares from the settings.
+	 */
+	private static void applyCheckerSize(Map<String , String> stats) {
+
+		if(stats.containsKey(BGWidth)) IndexTexture.backgroundWidth = Integer.parseInt(stats.get(BGWidth));
+		if(stats.containsKey(BGHeight)) IndexTexture.backgroundHeight = Integer.parseInt(stats.get(BGHeight));
+
+	}
+
+	/**
+	 * Reads user setting data from the file and stores in the engine.
+	 *
 	 * @param engine the engine
 	 * @param editor the editor
 	 */
@@ -125,9 +202,11 @@ class UserSettings2 {
 			Map<String , String> stats = reader.getMap(HashMap::new, String::toString, String::valueOf).map();
 			Map<String , String> controls = reader.getMap(HashMap::new, String::toString, String::valueOf).map();
 			
+			//the layout is set before the project loads and arranges
+			applyLayout(stats);
+
 			if(stats.containsKey(targetFPS)) engine.setRealtimeTargetFPS(Integer.parseInt(stats.get(targetFPS)));
-			if(stats.containsKey(BGWidth)) IndexTexture.backgroundWidth = Integer.parseInt(stats.get(BGWidth));
-			if(stats.containsKey(BGHeight)) IndexTexture.backgroundHeight = Integer.parseInt(stats.get(BGHeight));
+			applyCheckerSize(stats);
 			if(stats.containsKey(stackSize)) editor.setUndoAndRedoCapacity(Integer.parseInt(stats.get(stackSize)));
 			if(stats.containsKey(wasFullScreen)) {
 
@@ -146,7 +225,8 @@ class UserSettings2 {
 
 						int x = Integer.parseInt(stats.get(windowX));
 						int y = Integer.parseInt(stats.get(windowY));
-						engine.setWindowPosition(Math.max(x, 0) , Math.max(y , 0));
+						//monitors left of or above the primary one have negative coordinates; the engine moves the window back if it's off screen
+						engine.setWindowPosition(x , y);
 						
 					}					
 
@@ -159,8 +239,13 @@ class UserSettings2 {
 				String previousProject = stats.get(UserSettings2.previousProject);
 				if(!previousProject.equals("null")) {
 										
-					if(CTSPFile.projectExists(previousProject , CTSPFile.DEFAULT_FILE_EXTENSION)) { 
-						
+					//projects are saved as CTSP3 now, so a CTSP3 file of the name is the newest
+					if(CTSPFile.projectExists(previousProject , CTSP3File.FILE_EXTENSION)) {
+
+						engine.loadProject(previousProject , CTSP3File.FILE_EXTENSION);
+
+					} else if(CTSPFile.projectExists(previousProject , CTSPFile.DEFAULT_FILE_EXTENSION)) {
+
 						engine.loadProject(previousProject , CTSPFile.DEFAULT_FILE_EXTENSION);
 						
 					} else if(CTSPFile.projectExists(previousProject, CTSP2File.FILE_EXTENSION)) {
@@ -190,6 +275,37 @@ class UserSettings2 {
 								
 			}
 			
+			if(stats.containsKey(regionLayerMode)) {
+
+				//a name from a newer or older version keeps the default
+				try {
+
+					Editor.theSelectAreaBrush.layerMode(RegionLayerMode.valueOf(stats.get(regionLayerMode)));
+
+				} catch(IllegalArgumentException e) {}
+
+			}
+
+			if(stats.containsKey(selectionShape)) {
+
+				try {
+
+					Editor.theSelectAreaBrush.selectionShape(SelectionShape.valueOf(stats.get(selectionShape)));
+
+				} catch(IllegalArgumentException e) {}
+
+			}
+
+			if(stats.containsKey(rotationStep)) {
+
+				try {
+
+					Editor.theSelectAreaBrush.rotationStep(RotationStep.valueOf(stats.get(rotationStep)));
+
+				} catch(IllegalArgumentException e) {}
+
+			}
+
 			Set<Entry<String , String>> entries = controls.entrySet();
 			HashMap<String , Control> mapControls = new HashMap<>();
 			
@@ -213,4 +329,4 @@ class UserSettings2 {
 		
 	}
 		
-}
+}

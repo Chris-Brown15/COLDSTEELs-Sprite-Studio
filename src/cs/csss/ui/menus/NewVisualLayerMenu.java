@@ -2,11 +2,9 @@ package cs.csss.ui.menus;
 
 import static sc.core.ui.SCUIConstants.*;
 
-import cs.csss.engine.Engine;
 import cs.csss.project.CSSSProject;
 import sc.core.ui.SCElements.SCUI.SCDynamicRow;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCTextEditor;
-import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 import sc.core.utils.SCIntReferencer;
 
@@ -30,15 +28,12 @@ public class NewVisualLayerMenu extends Dialogue {
  	 */
 	public NewVisualLayerMenu(CSSSProject project , SCNuklear nuklear) {
 
-		SCUserInterface ui = new SCUserInterface(nuklear , "New Visual Layer" , 0.5f - (0.33f / 2) , 0.5f - (0.12f / 2) , 0.33f , 0.12f);
-		ui.flags = UI_TITLED|UI_BORDERED;
+		super(nuklear , "New Visual Layer");
 		
 		onFinish = () -> {
 			
-			nuklear.removeUserInterface(ui);
-			Engine.THE_TEMPORAL.onTrue(() -> true, ui::shutDown);
+			closeDialogue();
 			isFinished = true;
-			super.onFinish();
 			
 		};
 		

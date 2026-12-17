@@ -6,8 +6,10 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.CurveLine;
 import cs.csss.editor.line.Line;
 import cs.csss.editor.line.LinearLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
 
@@ -36,17 +38,27 @@ class LineManager {
 	
 	BezierLine newBezierLine(ColorPixel color) {
 		
+		return addColored(new BezierLine() , color);
+		
+	}
+
+	CurveLine newCurveLine(ColorPixel color) {
+
+		return addColored(new CurveLine() , color);
+
+	}
+
+	//gives line a copy of color, or opaque black if it is null, and adds it
+	private <X extends Line> X addColored(X line , ColorPixel color) {
+
 		byte z = (byte)0;
 		if(color == null) color = new ChannelBuffer(z , z , z , (byte)0xff);
 		else color = (ColorPixel) color.clone();
-		
-		BezierLine line = new BezierLine();
+
 		line.color(ChannelBuffer.asChannelBuffer(color));
-		
 		lines.add(line);
-		
 		return line;
-		
+
 	}
 	
 	void add(Line line) {
@@ -83,6 +95,15 @@ class LineManager {
 		
 	}
 	
+	/**
+	 * Returns the lines shaped by control points: bezier lines and curves.
+	 */
+	Stream<PointLine> pointLines() {
+
+		return lines.stream().filter(line -> line instanceof PointLine).map(line -> (PointLine)line);
+
+	}
+
 	Stream<Line> lines() {
 		
 		return lines.stream();

@@ -10,9 +10,9 @@ public final class CollisionUtils {
 	/**
 	 * Returns whether {@code isBetween} is greater than {@code lower} and less than {@code higher}.
 	 * 
-	 * @param isBetween — a number whose status as being between {@code lower} and {@code higher} is being queried
-	 * @param lower — a value {@code isBetween} must be greater than for {@code true} to be returned 
-	 * @param higher — a value {@code isBetween} must be less than for {@code true} to be returned
+	 * @param isBetween â€” a number whose status as being between {@code lower} and {@code higher} is being queried
+	 * @param lower â€” a value {@code isBetween} must be greater than for {@code true} to be returned 
+	 * @param higher â€” a value {@code isBetween} must be less than for {@code true} to be returned
 	 * @return {@code true} if {@code isBetween} is greater than {@code lower} and less than {@code higher}.
 	 */
 	public static boolean between(int isBetween, int lower , int higher) {
@@ -38,8 +38,8 @@ public final class CollisionUtils {
 	/**
 	 * Returns whether {@code artboard1} and {@code artboard2} are colliding <b>horizontally</b>.
 	 * 
-	 * @param artboard1 — an artboard
-	 * @param artboard2 — a second artboard
+	 * @param artboard1 â€” an artboard
+	 * @param artboard2 â€” a second artboard
 	 * @return {@code true} if the artboards are colliding horizontally.
 	 */
 	public static boolean collidingX(Position artboard1 , Position artboard2) {
@@ -58,8 +58,8 @@ public final class CollisionUtils {
 	/**
 	 * Returns whether {@code artboard1} and {@code artboard2} are colliding <b>vertically</b>.
 	 * 
-	 * @param artboard1 — an artboard
-	 * @param artboard2 — a second artboard
+	 * @param artboard1 â€” an artboard
+	 * @param artboard2 â€” a second artboard
 	 * @return {@code true} if the artboards are colliding vertically.
 	 */
 	public static boolean collidingY(Position artboard1 , Position artboard2) {
@@ -77,8 +77,8 @@ public final class CollisionUtils {
 	/**
 	 * Returns whether {@code artboard1} and {@code artboard2} are colliding. By colliding, we mean they overlap one another.
 	 * 
-	 * @param artboard1 — an artboard
-	 * @param artboard2 — a second artboard
+	 * @param artboard1 â€” an artboard
+	 * @param artboard2 â€” a second artboard
 	 * @return {@code true} if the artboards are colliding both horizontally and vertically.
 	 */
 	public static boolean colliding(Position artboard1 , Position artboard2) {
@@ -91,8 +91,8 @@ public final class CollisionUtils {
 	 * Returns the distance to translate {@code artboard1} to stop it from colliding with {@code artboard2}. The resulting deltas are 
 	 * invalid if the two artboards are not colliding.
 	 * 
-	 * @param artboard1 — an artboard
-	 * @param artboard2 — a second artboard
+	 * @param artboard1 â€” an artboard
+	 * @param artboard2 â€” a second artboard
 	 * @return Array containing two integers representing the amount to translate {@code artboard1} to stop it from colliding with 
 	 * 		   {@code artboard2}.
 	 */

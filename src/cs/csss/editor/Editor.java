@@ -11,8 +11,10 @@
  */
 package cs.csss.editor;
 
-import static cs.csss.editor.event.CSSSMemoryEvent.*;
+import static cs.csss.editor.event.CSSSMemoryEvent.SHUTDOWN_ON_REMOVE_FROM_REDO;
+import static cs.csss.editor.event.CSSSMemoryEvent.SHUTDOWN_ON_REMOVE_FROM_UNDO;
 
+import java.io.File;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -21,47 +23,43 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
+import org.joml.Matrix4f;
 import org.joml.Vector2f;
+import org.lwjgl.nuklear.NkContext;
 import org.lwjgl.nuklear.NkPluginFilter;
 
-import sc.core.SCDisplay;
-import sc.core.SCShutDown;
-import sc.core.graphics.SCOrthographicCamera;
-import sc.core.graphics.nanovg.SCNanoVG;
-import sc.core.graphics.nanovg.SCNanoVGFrame;
-import sc.core.ui.SCElements.SCUI.SCLayout.SCRadio;
-import sc.core.ui.SCNuklear;
 import cs.csss.annotation.RenderThreadOnly;
+import cs.csss.editor.brush.Add_FrameBrush;
 import cs.csss.editor.brush.CSSSBrush;
 import cs.csss.editor.brush.CSSSModifyingBrush;
-import cs.csss.editor.brush.CSSSSelectingBrush;
-import cs.csss.editor.brush.Copy_RegionBrush;
-import cs.csss.editor.brush.Delete_RegionBrush;
 import cs.csss.editor.brush.EraserBrush;
 import cs.csss.editor.brush.Eye_DropperBrush;
 import cs.csss.editor.brush.Flood_FillBrush;
 import cs.csss.editor.brush.LinesBrush;
-import cs.csss.editor.brush.Move_RegionBrush;
 import cs.csss.editor.brush.PencilBrush;
 import cs.csss.editor.brush.Replace_AllBrush;
-import cs.csss.editor.brush.RotateBrush;
-import cs.csss.editor.brush.Scale_RegionBrush;
+import cs.csss.editor.brush.Select_AreaBrush;
 import cs.csss.editor.brush.Select_ArtboardBrush;
+import cs.csss.editor.brush.Select_SelectorBrush;
+import cs.csss.editor.brush.Set_OriginBrush;
 import cs.csss.editor.brush.ShapesBrush;
+import cs.csss.editor.brush.SubregionBrush;
+import cs.csss.editor.brush.Tiles_Brush;
 import cs.csss.editor.event.CSSSEvent;
 import cs.csss.editor.event.CSSSMemoryEvent;
-import cs.csss.editor.event.ModifyPaletteDirectEvent;
-import cs.csss.editor.event.RasterizeShapeEvent;
+import cs.csss.editor.event.DetachShapeEvent;
+import cs.csss.editor.event.ImportToPaletteEvent;
+import cs.csss.editor.event.ScriptEvent;
+import cs.csss.editor.event.SetActiveColorEvent;
 import cs.csss.editor.event.ShutDownEventEvent;
-import cs.csss.editor.event.TogglePaletteReferenceModeEvent;
-import cs.csss.editor.line.BezierLine;
 import cs.csss.editor.line.Line;
-import cs.csss.editor.line.Line.LineMod;
+import cs.csss.editor.line.PointLine;
 import cs.csss.editor.palette.AnalogousPalette;
 import cs.csss.editor.palette.ComplementaryPalette;
 import cs.csss.editor.palette.MonochromaticPalette;
@@ -69,11 +67,10 @@ import cs.csss.editor.shape.Ellipse;
 import cs.csss.editor.shape.Rectangle;
 import cs.csss.editor.shape.Shape;
 import cs.csss.editor.ui.AnimationPanel;
-import cs.csss.editor.ui.ArtboardPaletteUI;
+import cs.csss.editor.ui.PanelSlot;
 import cs.csss.editor.ui.FilePanel;
 import cs.csss.editor.ui.LHSPanel;
 import cs.csss.editor.ui.RHSPanel;
-import cs.csss.engine.CSSSCamera;
 import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
 import cs.csss.engine.Control;
@@ -81,16 +78,31 @@ import cs.csss.engine.Engine;
 import cs.csss.engine.Logging;
 import cs.csss.engine.LookupPixel;
 import cs.csss.engine.Pixel;
-import cs.csss.engine.TransformPosition;
+import cs.csss.engine.UITheme;
 import cs.csss.project.Animation;
 import cs.csss.project.Artboard;
 import cs.csss.project.ArtboardPalette;
 import cs.csss.project.CSSSProject;
 import cs.csss.project.IndexPixel;
+import cs.csss.project.LayerPixel;
+import cs.csss.project.NonVisualLayerPrototype;
+import cs.csss.project.PaletteArtboard;
+import cs.csss.project.PaletteSet;
+import cs.csss.project.Subregion;
+import cs.csss.project.TextNote;
+import cs.csss.project.TileSet;
 import cs.csss.project.VisualLayer;
-import cs.csss.project.utils.Artboards;
-import cs.csss.ui.utils.UIUtils;
-import cs.csss.utils.ByteBufferUtils.CorrectedResult;
+import cs.csss.project.nvq.NVQEnumeration;
+import cs.csss.project.nvq.TagTypeDefinition;
+import net.ss.tiles.TileGroup;
+import net.steelsoftworks.nvq.PayloadKind;
+import sc.core.SCDisplay;
+import sc.core.SCGLFWWindow;
+import sc.core.SCShutDown;
+import sc.core.graphics.SCOrthographicCamera;
+import sc.core.graphics.nanovg.SCNanoVGFrame;
+import sc.core.ui.SCElements.SCUI;
+import sc.core.ui.SCNuklear;
 
 /**
  * Editor handles tasks relating to modifying artboards. It functions on a largely event-driven architecture where implementations of 
@@ -110,50 +122,27 @@ public class Editor implements SCShutDown {
 	public static final Eye_DropperBrush theEyeDropper = new Eye_DropperBrush();
 	public static final Flood_FillBrush theFloodFill = new Flood_FillBrush();
 	public static final Replace_AllBrush theReplaceAllBrush = new Replace_AllBrush();
-	public static final Move_RegionBrush theRegionSelect = new Move_RegionBrush();
-	public static final Delete_RegionBrush theDeleteRegion = new Delete_RegionBrush();
-	public static final RotateBrush theRotateBrush = new RotateBrush();
-	public static final Scale_RegionBrush theScaleBrush = new Scale_RegionBrush();
-	public static final Copy_RegionBrush theCopyBrush = new Copy_RegionBrush();
-	private static volatile CSSSBrush theScriptBrush2 = null;
-	private static volatile CSSSModifyingBrush theModifyingScriptBrush2 = null;
-	private static volatile CSSSSelectingBrush theSelectingScriptBrush2 = null;
+	public static final Select_AreaBrush theSelectAreaBrush = new Select_AreaBrush();
+	public static final Add_FrameBrush theAddFrameBrush = new Add_FrameBrush();
+	public static final Tiles_Brush theTilesBrush = new Tiles_Brush();
+	public static final Select_SelectorBrush theSelectSelectorBrush = new Select_SelectorBrush();
+	public static final SubregionBrush theSubregionBrush = new SubregionBrush();
+	public static final Set_OriginBrush theSetOriginBrush = new Set_OriginBrush();
+	private static volatile CSSSBrush theScriptBrush = null;
 	private static ShapesBrush theShapeBrush;
 	private static LinesBrush theLineBrush;
-	
-	/**
-	 * Returns the current script brush.
-	 * 
-	 * @return Current script brush.
-	 */
-	public static CSSSBrush theScriptBrush2() {
-		
-		return theScriptBrush2;
-		
-	}
 
 	/**
-	 * Returns the current modifying script brush.
-	 * 
-	 * @return Current modifying script brush.
+	 * Returns the brush made by the chosen brush script, a {@link CSSSModifyingBrush} if the script wants a radius.
+	 *
+	 * @return The script brush, or {@code null} if no brush script was chosen.
 	 */
-	public static CSSSModifyingBrush theModifyingScriptBrush2() {
-		
-		return theModifyingScriptBrush2;
-		
+	public static CSSSBrush theScriptBrush() {
+
+		return theScriptBrush;
+
 	}
 
-	/**
-	 * Returns the current modifying script brush.
-	 * 
-	 * @return Current selecting script brush.
-	 */
-	public static CSSSSelectingBrush theSelectingScriptBrush2() {
-		
-		return theSelectingScriptBrush2;
-		
-	}
-	
 	/**
 	 * Returns the shape brush.
 	 * 
@@ -180,20 +169,51 @@ public class Editor implements SCShutDown {
 	public final IntSupplier getCameraMoveRate;
 	
 	private final Engine engine;
-	private final JythonScriptExecutor jython = new JythonScriptExecutor(Engine.isDebug());
+	private final JythonScriptExecutor jython = new JythonScriptExecutor();
 		
 	private volatile CSSSBrush currentBrush = thePencilBrush;
-	
+	//the brush to go back to once the animation panel, which only allows the add frame brush, closes
+	//the brush to go back to when the animation panel or tile set panel closes
+	private CSSSBrush brushBeforePanel = thePencilBrush;
+
+	//the break apart menu while one of its groups selects by brush, and the brush to go back to when none does
+	private volatile BreakApartBrushTarget breakApartBrushTarget = null;
+	private CSSSBrush brushBeforeBreakApart = thePencilBrush;
+
 	private ConcurrentLinkedDeque<CSSSEvent> events = new ConcurrentLinkedDeque<>();
 	private UndoRedoStack 
 		redos = new UndoRedoStack(DEFAULT_UNDO_REDO_STACK_SIZE) , 
 		undos = new UndoRedoStack(DEFAULT_UNDO_REDO_STACK_SIZE);
 	
+	//the space the animation panel and the two tile panels share, with its draggable top edge
+	private final PanelSlot panelSlot;
 	private final AnimationPanel animationPanel;
+	private final ArtboardTileThumbnails tileThumbnails = new ArtboardTileThumbnails();
+	//the terrain editor's own thumbnails, since its set needn't be the Tile Set Editor's current one, which that panel's thumbnails follow
+	private final ArtboardTileThumbnails terrainThumbnails = new ArtboardTileThumbnails();
+	private volatile TileSet terrainThumbnailSet = null;
+	//authoring tile sets from artboards
+	private final TileSetEditorPanel tileSetPanel;
+	//building levels from loaded tile sets
+	private final LevelTiles levelTiles;
+	private final Runnable followLevelTiles;
 	private final LHSPanel leftSidePanel;
-	private final ArtboardPaletteUI paletteUI;
+	private final RHSPanel rightSidePanel;
 	
 	private ChannelBuffer currentColor = new ChannelBuffer();
+	//colors recently drawn with, and the project they belong to, since they're cleared when the project changes
+	private final AutoPalette recentColors = new AutoPalette();
+	private CSSSProject recentColorsProject;
+	//file name of the script the script brush was last made from, or null
+	private volatile String scriptBrushFileName;
+	//set on the render thread when the script brush raised, so the main thread can put the pencil back
+	private volatile boolean scriptBrushFailed = false;
+
+	private final RegionClipboard clipboard = new RegionClipboard();
+
+	private final BreakApartRender breakApartRender = new BreakApartRender();
+
+	private final TextNotePlacer textNotePlacer = new TextNotePlacer();
 	
 	private boolean colorInputsAreHex = false;
 	
@@ -201,19 +221,41 @@ public class Editor implements SCShutDown {
 	//brush of some kind.
 	private final SelectionAreaBounder modifyingBounder = new SelectionAreaBounder();
 	
-	private final SelectionAreaBounder paletteBounder = new SelectionAreaBounder();
-	//Separate indices than the ones stored in artboard palettes. These are used by the editor for its modifications to the palette.
-	private int paletteXIndex = 0 , paletteYIndex = 0;
-	
 	/*
-	 * modifying palette directly refers to whether we are currently able to modify the palette image.
-	 * 
-	 * referencing palette directly refers to whether we are currently using paletteXIndex and paletteYIndex to choose what color's 
-	 * indices to put in the palette.
+	 * Whether brushes draw with a cell of the palette, picked from the painter's palette, rather than the color picker's color. The last
+	 * one picked wins. Cells are only drawn with in visual layers, and never in the palette editor, which edits colors.
 	 */
-	private boolean referencingPaletteDirectly = false , modifyingPaletteDirectly = false;
-	
-	private LookupPixel currentColorIndices;
+	private volatile boolean referencingPaletteDirectly = false;
+	private volatile LookupPixel currentColorIndices;
+	//the cells most recently picked, newest first, as y * 256 + x
+	private static final int RECENT_CELLS = 8;
+	private final int[] recentCells = new int[RECENT_CELLS];
+	private volatile int numberRecentCells = 0;
+	//the project the recent cells belong to, since they're cleared when it changes
+	private CSSSProject recentCellsProject;
+
+	//the camera before the palette editor opened, and the camera of the palette editor the last time it closed
+	private final Matrix4f viewBeforePaletteEditor = new Matrix4f() , paletteEditorView = new Matrix4f();
+	private float zoomBeforePaletteEditor = 1f , paletteEditorZoom = 1f;
+	private boolean paletteEditorViewSaved = false;
+	//where the canvas was when the palette editor's view was saved
+	private float paletteEditorCanvasX , paletteEditorCanvasY;
+	//whether pixels copied from an artboard into the palette are pointed at the cells they were copied into
+	private volatile boolean remapImports = true;
+	private CSSSProject paletteEditorViewProject;
+
+	//the subregion whose row a panel has hovered this frame, and the one being outlined
+	private volatile Subregion hoveredSubregion , outlinedSubregion;
+	private final Consumer<SCNanoVGFrame> drawSubregions = this::drawSubregions;
+	private final Consumer<SCNanoVGFrame> drawOrigin = this::drawOrigin;
+	//NVQ previews: the document they query and what they draw
+	private final NVQPreview nvqPreview = new NVQPreview(this);
+	private final NVQOverlay nvqOverlay = new NVQOverlay();
+	//counts events done, undone and redone, so previews know when the project may have changed
+	private volatile long editVersion = 0;
+	private volatile boolean originShownThisFrame = false;
+	private final float[] originScreenToWorld = new float[2];
+	private final int[] cursorPixel = new int[2];
 	
 	private ConcurrentLinkedDeque<Consumer<SCNanoVGFrame>> nanoVGRenderCallbacks = new ConcurrentLinkedDeque<>();
 
@@ -222,6 +264,20 @@ public class Editor implements SCShutDown {
 	
 	private ActiveItemBounder activeShapeBounder = new ActiveItemBounder();	
 	private ActiveItemBounder activeLineBounder = new ActiveItemBounder();
+
+	//the shape or line whose row the RHS panel has hovered this frame and its artboard, and the pair being outlined on the canvas
+	private volatile LiveObject hoveredObject , outlinedObject;
+	private volatile Artboard hoveredObjectArtboard , outlinedObjectArtboard;
+	private final Consumer<SCNanoVGFrame> outlineHoveredObject = this::outlineHoveredObject;
+	//a shape or line picked on the canvas, whose row the RHS panel scrolls to
+	private volatile LiveObject objectToReveal;
+
+	//panning with the camera control: the cursor's screen position when the camera last followed it, and a reused buffer to read it into
+	private final SCGLFWWindow<Integer> window;
+	private final double[] panCursor = new double[2];
+	private double panFromX , panFromY;
+	private final float[] panWorldTo = new float[2] , panWorldFrom = new float[2];
+	private boolean panning = false;
 	
 	/**
 	 * Creates an editor object. 
@@ -230,24 +286,85 @@ public class Editor implements SCShutDown {
 	 * @param display display for the application
 	 */
 	public Editor(Engine engine , SCDisplay<Integer> display) {
-		
+
+		this(engine , display , true);
+
+	}
+
+	/**
+	 * Creates an editor without panels, for Sprite Studio's command line mode, which has no UI. Only the editor's events, undo and redo,
+	 * scripts and current color are used then, and {@link #update()} is never called.
+	 *
+	 * @param engine the engine of this application
+	 * @param display display for the application, whose window is hidden and which has no Nuklear
+	 * @return The editor.
+	 */
+	public static Editor headless(Engine engine , SCDisplay<Integer> display) {
+
+		return new Editor(engine , display , false);
+
+	}
+
+	private Editor(Engine engine , SCDisplay<Integer> display , boolean withPanels) {
+
 		this.engine = engine;
-		SCNuklear nuklear = display.nuklear();
-		
+		window = display.window();
+
 		setCameraMoveRate = engine::cameraMoveRate;
 		getCameraMoveRate = engine::cameraMoveRate;
 
-		leftSidePanel = new LHSPanel(this , nuklear);
-		paletteUI = new ArtboardPaletteUI(nuklear , this , leftSidePanel);
-		new FilePanel(this , nuklear);
-		new RHSPanel(this , nuklear , engine);
-		animationPanel = new AnimationPanel(this , nuklear);
+		if(withPanels) {
 
-		new MonochromaticPalette(15);
-		new AnalogousPalette(15);
+			SCNuklear nuklear = display.nuklear();
+			leftSidePanel = new LHSPanel(this , nuklear , engine.nanoVG());
+			new FilePanel(this , nuklear);
+			rightSidePanel = new RHSPanel(this , nuklear);
+			//the animation panel, the Tile Set Editor and Level Tiles take turns in one space, whose top edge the user can drag
+			panelSlot = new PanelSlot(leftSidePanel , rightSidePanel , nuklear , engine.nanoVG());
+			animationPanel = new AnimationPanel(this , nuklear , panelSlot);
+
+			tileSetPanel = new TileSetEditorPanel(
+				this ,
+				nuklear ,
+				tileThumbnails ,
+				panelSlot::leftX ,
+				panelSlot::topY ,
+				panelSlot::width ,
+				panelSlot::height
+			);
+
+			panelSlot.attach(tileSetPanel.ui());
+
+			levelTiles = new LevelTiles(
+				this ,
+				engine ,
+				nuklear ,
+				panelSlot::leftX ,
+				panelSlot::topY ,
+				panelSlot::width ,
+				panelSlot::height
+			);
+
+			panelSlot.attach(levelTiles.panel().ui());
+
+			followLevelTiles = () -> levelTiles.follow(currentArtboard());
+
+		} else {
+
+			//the command line mode has no UI, so it has no panels
+			leftSidePanel = null;
+			rightSidePanel = null;
+			panelSlot = null;
+			animationPanel = null;
+			tileSetPanel = null;
+			levelTiles = null;
+			followLevelTiles = null;
+
+		}
+
+		new MonochromaticPalette(9);
+		new AnalogousPalette(6);
 		new ComplementaryPalette(6);
-		
-		display.window().onWindowResize(paletteUI::onFramebufferResize , 201);
 		
 		activeLineBounder.showLeftSideMover = 
 		activeLineBounder.showTopSideMover = 
@@ -264,7 +381,7 @@ public class Editor implements SCShutDown {
 						
 						Artboard current = currentArtboard();
 						if(current == null) return null;
-						return current.newEllipse();
+						return withActiveCell(current.newEllipse());
 					
 					}).get();
 					
@@ -289,7 +406,7 @@ public class Editor implements SCShutDown {
 						
 						Artboard current = currentArtboard();
 						if(current == null) return null;
-						return current.newRectangle();
+						return withActiveCell(current.newRectangle());
 						
 					}).get();
 					
@@ -308,18 +425,24 @@ public class Editor implements SCShutDown {
 		
 		theLineBrush = new LinesBrush(Map.of(
 			"Linear" , () -> {
-				
+
 				Artboard current = currentArtboard();
-				return current != null ? current.newLinearLine(currentColor) : null;
-				
+				return current != null ? withActiveCell(current.newLinearLine(currentColor)) : null;
+
 			} ,
 			"Bezier" , () -> {
 
 				Artboard current = currentArtboard();
-				return current != null ? current.newBezierLine(currentColor) : null;
-				
+				return current != null ? withActiveCell(current.newBezierLine(currentColor)) : null;
+
+			} ,
+			"Curve" , () -> {
+
+				Artboard current = currentArtboard();
+				return current != null ? withActiveCell(current.newCurveLine(currentColor)) : null;
+
 			}
-			
+
 		));
 		
 	}
@@ -332,18 +455,29 @@ public class Editor implements SCShutDown {
 		//sets the active artboard first
 		findCurrentArtboard();
 		
-		updateCurrentBrush();
-		//add new events
-		editArtboardOnControls();
+		//while a text note follows the cursor, clicks place it instead of using the brush
+		if(textNotePlacer.active()) updateTextNotePlacer();
+		//holding the pick cell control picks the palette cell under the cursor instead of using the brush
+		else if(pickingPaletteCell()) pickPaletteCellUnderCursor();
+		else {
+
+			updateCurrentBrush();
+			//add new events
+			editArtboardOnControls();
+
+		}
 		
 		updateEditorControls();
-		//updates the small rectangle that identifies which pixel in the palette panel we are currently modifying
-		updatePaletteEdits();		
+		updateSubregionOverlay();
+		rightSidePanel.updateWindows();
 		//handle them
-		handleEvents();	
+		handleEvents();
+		if(levelTiles.panel().showing()) rendererPost(followLevelTiles);
 		//update the current project's animation if running
 		playAnimation();
-			
+		//render events are posted, not waited on, so their script errors show on a later update
+		showScriptErrors();
+
 	}
 	
 	/**
@@ -417,11 +551,16 @@ public class Editor implements SCShutDown {
 	}
 	
 	/**
-	 * Handles any events associated with this editor.
+	 * Does the events pushed since the last call, in order: render events on the render thread, the others at once. {@link #update()} calls
+	 * this every frame; the command line mode, which has no update, calls it after each command.
 	 */
-	void handleEvents() {
+	public void handleEvents() {
 
-		for(CSSSEvent x : events) {
+		//polling rather than iterating then clearing, so an event pushed while this runs is handled instead of being cleared unhandled
+		CSSSEvent next;
+		while((next = events.poll()) != null) {
+
+			CSSSEvent x = next;
 
 			Runnable _do = Engine.isDebug() ? () -> {
 				
@@ -440,13 +579,59 @@ public class Editor implements SCShutDown {
 			
 			if(x.isRenderEvent) engine.renderer().post(_do);
 			else x._do();
-			
+			//counted once the event is done or queued to the renderer, so a preview rebuilt for this count is built after it
+			editVersion++;
+
 		}
-		
-		events.clear();
-		
+
 	}
 	
+	//written by the render thread during editArtboardOnControls, which waits for it
+	private volatile boolean drewThisFrame;
+
+	/**
+	 * Adds the selected color to the recent colors if the current brush draws with it: modifying brushes, flood fill and replace all.
+	 */
+	private void recordUsedColor(CSSSProject project) {
+
+		if(!(currentBrush instanceof CSSSModifyingBrush || currentBrush instanceof Flood_FillBrush || currentBrush instanceof Replace_AllBrush)) {
+
+			return;
+
+		}
+
+		//the eraser draws with transparency, a palette cell isn't a color of the picker, and a nonvisual value isn't a color at all
+		if(currentBrush instanceof EraserBrush || usingPaletteCell() || nonVisualLayerActive()) return;
+
+		if(project != recentColorsProject) {
+
+			recentColors.clear();
+			recentColorsProject = project;
+
+		}
+
+		recentColors.use(currentColor);
+
+	}
+
+	/**
+	 * Returns the colors most recently drawn with in the current project, newest first.
+	 *
+	 * @return The recent colors.
+	 */
+	public AutoPalette recentColors() {
+
+		if(project() != recentColorsProject) {
+
+			recentColors.clear();
+			recentColorsProject = project();
+
+		}
+
+		return recentColors;
+
+	}
+
 	private void editArtboardOnControls() {
 
 		CSSSProject project = project();
@@ -458,42 +643,51 @@ public class Editor implements SCShutDown {
 		float[] cursor = engine.getCursorWorldCoords();			
 		
 		if(current == null || !current.isCursorInBounds(cursor)) return;
+		//a script brush that raised isn't used again before the end of this update replaces it
+		if(scriptBrushFailed && currentBrush == theScriptBrush) return;
+		//the active layer can change to a nonvisual one while a brush only colors can use is chosen
+		if(!brushAllowed(currentBrush)) currentBrush = thePencilBrush;
 		
 		int[] pixelIndex = current.worldToPixelIndices(cursor);
 		
 		Artboard finalCurrent = current;
+		drewThisFrame = false;
 		
 		//TODO: make these only go to the renderer if needed
 		try {
 			
 			engine.renderer().post(() -> {
 
-				if(Engine.isDebug()) try {
-					
-					boolean canUse = currentBrush.canUse(finalCurrent , this , pixelIndex[0] , pixelIndex[1]);
-					if(canUse) { 
-						
-						eventPush(currentBrush.use(finalCurrent , this , pixelIndex[0] , pixelIndex[1]));
-						
+				CSSSBrush brush = currentBrush;
+
+				try {
+
+					boolean canUse = brush.canUse(finalCurrent , this , pixelIndex[0] , pixelIndex[1]);
+					if(canUse) {
+
+						drewThisFrame = true;
+						CSSSEvent event = brush.use(finalCurrent , this , pixelIndex[0] , pixelIndex[1]);
+						//a script's events are wrapped so their errors are reported and their memory freed
+						if(brush != theScriptBrush) eventPush(event);
+						else if(event != null) eventPush(new ScriptEvent(scriptBrushFileName , event));
+
 					}
-					
+
 				} catch(Exception e) {
-					
-					Logging.syserrln("Brush _do failed for brush " + currentBrush);
-					e.printStackTrace();
-					
-				} else {
-					
-					boolean canUse = currentBrush.canUse(finalCurrent , this , pixelIndex[0] , pixelIndex[1]);
-					if(canUse) { 
-						
-						eventPush(currentBrush.use(finalCurrent , this , pixelIndex[0] , pixelIndex[1]));
-												
-					}
-				
+
+					if(brush == theScriptBrush) scriptBrushRaised(e);
+					else if(Engine.isDebug()) {
+
+						Logging.syserrln("Brush _do failed for brush " + brush);
+						e.printStackTrace();
+
+					} else throw e;
+
 				}
-				
+
 			}).get();
+			
+			if(drewThisFrame) recordUsedColor(project);
 			
 		} catch (InterruptedException | ExecutionException e) {
 			
@@ -523,16 +717,25 @@ public class Editor implements SCShutDown {
 		
 		}
 		
+		/*
+		 * The pan is measured from the cursor position the camera last followed, in screen space. The engine's previous cursor position is
+		 * read at the end of the loop, after rendering, so any movement between this read and that one was dropped, which made panning
+		 * stutter and lag behind the cursor, worst when frames take long.
+		 */
 		if(Control.TRANSLATE_CAMERA.pressed()) {
 
-			float previousX = engine.previousCursorX();
-			float previousY = engine.previousCursorY();
-			float[] current = engine.getCursorWorldCoords();
-			
-			float xTranslation = current[0] - previousX;
-			float yTranslation = current[1] - previousY;
-			
-			engine.camera().translate(xTranslation, yTranslation , 0f);
+			window.cursorPosition(panCursor , 0);
+			if(panning) {
+
+				engine.screenToWorld((float) panCursor[0] , (float) panCursor[1] , panWorldTo);
+				engine.screenToWorld((float) panFromX , (float) panFromY , panWorldFrom);
+				engine.camera().translate(panWorldTo[0] - panWorldFrom[0] , panWorldTo[1] - panWorldFrom[1] , 0f);
+
+			}
+
+			panFromX = panCursor[0];
+			panFromY = panCursor[1];
+			panning = true;
 			//this code can be used to translate the views of the animation panel and palette panel, but its janky
 //			if(!engine.isCursorHoveringUI()) 
 //			else {
@@ -541,10 +744,10 @@ public class Editor implements SCShutDown {
 //				else if (cursorHoveringPaletteUI()) paletteUI.translate(xTranslation, yTranslation);
 //				
 //			}
-						
-		}
-		
-		if(currentBrush instanceof CSSSSelectingBrush asSelecting) {
+
+		} else panning = false;
+
+		if(currentBrush instanceof Select_AreaBrush asSelecting) {
 
 			if(Control.SELECTION_AREA_UP.struck()) asSelecting.translate(0, 1);
 			if(Control.SELECTION_AREA_DOWN.struck()) asSelecting.translate(0, -1);
@@ -591,8 +794,12 @@ public class Editor implements SCShutDown {
 		}
 		
 		if(!cursorInBoundsForBrush() || currentBrush == null) return;
-		
-		if(Control.ARTBOARD_INTERACT.pressed()) setCurrentArtboard(cursor); 
+		//a stroke of the level tiles brush stays on the level it started on
+		if(currentBrush == theTilesBrush && levelTiles.stroking()) return;
+		//the break apart brush picks cells of the artboard being broken apart, whichever artboard is current
+		if(currentBrush == theSelectSelectorBrush) return;
+
+		if(Control.ARTBOARD_INTERACT.pressed()) setCurrentArtboard(cursor);
 		
 	}
 	
@@ -603,27 +810,30 @@ public class Editor implements SCShutDown {
 		
 		if(currentBrush == null) return;
 		
-		if(currentBrush.stateful) {
-			
+		if(currentBrush.stateful && !(scriptBrushFailed && currentBrush == theScriptBrush)) {
+
 			try {
 				
 				rendererPost(() -> {
-					
-					if(Engine.isDebug()) {
-						
-						try {
-							
-							currentBrush.update(currentArtboard() , this);
-						
-						} catch(Exception e) {
-							
-							Logging.syserrln("Brush update failed for brush " + currentBrush);
+
+					CSSSBrush brush = currentBrush;
+
+					try {
+
+						brush.update(currentArtboard() , this);
+
+					} catch(Exception e) {
+
+						if(brush == theScriptBrush) scriptBrushRaised(e);
+						else if(Engine.isDebug()) {
+
+							Logging.syserrln("Brush update failed for brush " + brush);
 							e.printStackTrace();
-														
-						}
-						
-					} else currentBrush.update(currentArtboard() , this);
-				
+
+						} else throw e;
+
+					}
+
 				}).get();
 				
 			} catch (InterruptedException | ExecutionException e) {
@@ -636,6 +846,16 @@ public class Editor implements SCShutDown {
 		
 		if(currentBrush instanceof ShapesBrush && activeShape != null) pushNanoRenderCallback(this::boxOnActiveShape);
 		if(currentBrush instanceof LinesBrush && activeLine != null) pushNanoRenderCallback(this::boxOnActiveLine);
+
+		//the RHS panel sets the hovered object again each frame it lays out the row
+		if(hoveredObject != null) {
+
+			outlinedObject = hoveredObject;
+			outlinedObjectArtboard = hoveredObjectArtboard;
+			hoveredObject = null;
+			pushNanoRenderCallback(outlineHoveredObject);
+
+		}
 		
 		Artboard current = currentArtboard();
 		if(currentBrush instanceof CSSSModifyingBrush modifingBrush && current != null) {
@@ -653,80 +873,72 @@ public class Editor implements SCShutDown {
 			
 	}
 	
-	private void updatePaletteEdits() {
-		
-		ArtboardPalette current = currentPalette();
-		
-		if(!paletteUI.showing() || current == null) return;
-		
-		//sets the position of the bounder that highlights the current pixel
-		
-		float untranslatedX = current.position().leftX() + paletteXIndex;
-		float untranslatedY = current.position().bottomY() + paletteYIndex;
-		
-		paletteBounder.LX(untranslatedX);
-		paletteBounder.RX(untranslatedX + 1);
-		paletteBounder.BY(untranslatedY);
-		paletteBounder.TY(untranslatedY + 1);
-			
-		if(!Control.ARTBOARD_INTERACT.pressed()) return;
-		
-		CSSSCamera camera = paletteUI.camera();
-		
-		//select a position on the palette.
-		
-		int[] cursorScreenCoordinates = engine.getCursorScreenCoords();
-		
-		if(!paletteUI.inBounds((float)cursorScreenCoordinates[0] , (float)cursorScreenCoordinates[1])) return;
-		
-		float[] asWorld = {
-			camera.XscreenCoordinateToWorldCoordinate(cursorScreenCoordinates[0]) , 
-			camera.YscreenCoordinateToWorldCoordinate(cursorScreenCoordinates[1])
-		};
-		
-		int[] indices = current.worldCoordinateToPixelIndices(asWorld);
-		//if the cursor is within the palette texture itself
-		if(indices[0] >= 0 && indices[1] >= 0 && indices[0] < current.width() && indices[1] < current.height()) {
-			
-			paletteXIndex = indices[0];
-			paletteYIndex = indices[1];			
-			
-		}
-		
-		if(referencingPaletteDirectly) {
-			
-		 	if(modifyingPaletteDirectly) { 
-		 		
-		 		//logic is similar to using a brush, we check if we "can use" this event by seeing if the event will do anything else, then we 
-		 		//propperly do the event.
-		 		rendererPost(() -> {
-		 		
-		 			ColorPixel inPalette = current.get(paletteXIndex, paletteYIndex);
-		 			if(inPalette.compareTo(currentColor) != 0) { 
-		 				
-		 				eventPush(new ModifyPaletteDirectEvent(project() , current , paletteXIndex , paletteYIndex , currentColor));
-		 				
-		 			}
+	/*
+	 * Whether the pick cell control is held while the painter's palette is showing and a visual layer of an artboard is being drawn on.
+	 */
+	private boolean pickingPaletteCell() {
 
-		 		});
-		 		
-		 	}
-		 	
-			currentColorIndices = new IndexPixel(paletteXIndex , paletteYIndex);
-			
-		}
-		
+		if(!Control.PICK_PALETTE_CELL.pressed() || !leftSidePanel.paintersPaletteShowing()) return false;
+		CSSSProject project = project();
+		return project != null && !project.paletteEditing();
+
 	}
-	
-	/**
+
+	/*
+	 * Picks the cell of the palette the pixel under the cursor uses, in the active layer or else the highest layer with a pixel there, on a
+	 * click.
+	 */
+	private void pickPaletteCellUnderCursor() {
+
+		if(!Control.ARTBOARD_INTERACT.struck() || !cursorInBoundsForBrush()) return;
+		Artboard current = currentArtboard();
+		float[] cursor = engine.getCursorWorldCoords();
+		if(current == null || !current.isActiveLayerVisual() || !current.isCursorInBounds(cursor)) return;
+
+		current.worldToPixelIndices(cursor[0] , cursor[1] , cursorPixel);
+		int x = cursorPixel[0] , y = cursorPixel[1];
+
+		try {
+
+			LookupPixel lookup = rendererMake(() -> {
+
+				LayerPixel pixel = current.activeLayer().get(x , y);
+				return pixel != null ? (LookupPixel) pixel : current.getHighestRankingLookupForLayerModification(x , y);
+
+			}).get();
+
+			if(lookup != null) eventPush(new SetActiveColorEvent(this , new IndexPixel(lookup.unsignedLookupX() , lookup.unsignedLookupY())));
+
+		} catch (InterruptedException | ExecutionException e) {
+
+			e.printStackTrace();
+
+		}
+
+	}
+
+		/**
 	 * Invokes the most recent event's undo code.
 	 * 
 	 * @return The event that was ejected from the redo stack as a result of undoing the event that got undone, or <code>null</code> if either the undo
 	 * 		   stack is empty or it is not at capacity, so no event has to be ejected.
 	 */
 	public CSSSEvent undo() {
-		
-		return undos.undo(engine.renderer() , redos);
+
+		//while a lasso is being made, undo takes its last point back instead of undoing an event
+		if(currentBrush instanceof Select_AreaBrush selectArea && selectArea.lassoInProgress()) {
+
+			rendererPost(selectArea::undoLassoPoint);
+			return null;
+
+		}
+
+		//anything lifted by the select area brush was captured before the state undo is about to change
+		cancelSelectAreaBrush();
+		cancelTextNotePlacer();
+		CSSSEvent ejected = undos.undo(engine.renderer() , redos);
+		editVersion++;
+		return ejected;
 		
 	}
 	
@@ -737,9 +949,75 @@ public class Editor implements SCShutDown {
 	 * 		   stack is empty or it is not at capacity, so no event has to be ejected. 
 	 */
 	public CSSSEvent redo() {
-		
-		return redos.redo(engine.renderer() , undos);
-		
+
+		cancelSelectAreaBrush();
+		cancelTextNotePlacer();
+		CSSSEvent ejected = redos.redo(engine.renderer() , undos);
+		editVersion++;
+		return ejected;
+
+	}
+
+	/**
+	 * Undoes the most recent event as the undo control does, freeing whatever event that pushes off the redo stack. Used by the command
+	 * line mode, which has no controls.
+	 *
+	 * @return Whether there was an event to undo.
+	 */
+	public boolean undoStep() {
+
+		if(undos.size() == 0) return false;
+		handleEjectedEvent(undo() , false);
+		return true;
+
+	}
+
+	/**
+	 * Redoes the most recently undone event as the redo control does, freeing whatever event that pushes off the undo stack. Used by the
+	 * command line mode, which has no controls.
+	 *
+	 * @return Whether there was an event to redo.
+	 */
+	public boolean redoStep() {
+
+		if(redos.size() == 0) return false;
+		handleEjectedEvent(redo() , true);
+		return true;
+
+	}
+
+	/**
+	 * Returns how many changes can be undone. Used by the command line mode's {@code -verbose}.
+	 *
+	 * @return The number of undo steps.
+	 */
+	public int undoSteps() {
+
+		return undos.size();
+
+	}
+
+	/**
+	 * Returns how many undone changes can be redone. Used by the command line mode's {@code -verbose}.
+	 *
+	 * @return The number of redo steps.
+	 */
+	public int redoSteps() {
+
+		return redos.size();
+
+	}
+
+	/**
+	 * Passes each error scripts reported since the last call to {@code receiver}, as the script's name and the message, and forgets them.
+	 * The editor's update shows them as notifications; the command line mode, which has no update, reports them itself.
+	 *
+	 * @param receiver receives each script's name and message
+	 */
+	public void drainScriptErrors(BiConsumer<String , String> receiver) {
+
+		ScriptErrors.drain(receiver);
+
 	}
 
 	/**
@@ -758,14 +1036,279 @@ public class Editor implements SCShutDown {
 	}
 	
 	/**
-	 * Renders the bounder of the current brush if the current brush is a selecting brush.
+	 * Draws the current level's grid and what a click would do, while the Level Tiles panel is open.
+	 *
+	 * @param frame a NanoVG frame using world coordinates
+	 */
+	@RenderThreadOnly public void renderLevelTilesOverlay(SCNanoVGFrame frame) {
+
+		if(!isLevelTilesShowing() || project() == null) return;
+		levelTiles.render(frame);
+
+	}
+
+	/**
+	 * Passes the cursor and buttons to the current level's brush. The Tiles brush calls this from its update, on the render thread.
+	 */
+	@RenderThreadOnly public void updateLevelTilesBrush() {
+
+		levelTiles.follow(currentArtboard());
+		levelTiles.updateBrush();
+
+	}
+
+	/**
+	 * Draws the thumbnails of the tile set panel if they are out of date.
+	 *
+	 * @return Whether anything was drawn.
+	 */
+	@RenderThreadOnly public boolean renderTileThumbnails() {
+
+		CSSSProject project = project();
+		return project != null && tileThumbnails.render(project , project.currentTileSet() , editVersion);
+
+	}
+
+	/**
+	 * Frees the thumbnails of the tile set panel.
+	 */
+	@RenderThreadOnly public void shutDownTileThumbnails() {
+
+		tileThumbnails.shutDown();
+
+	}
+
+	/**
+	 * Sets the tile set the terrain editor shows thumbnails of. Call it each frame the terrain editor is laid out; it is cheap.
+	 *
+	 * @param set a tile set of the current project, or {@code null} once no terrain editor is open
+	 */
+	public void showTerrainThumbnails(TileSet set) {
+
+		terrainThumbnailSet = set;
+
+	}
+
+	/**
+	 * Returns the terrain editor's thumbnail of a tile's artboard.
+	 *
+	 * @param board an artboard of the set given to {@link #showTerrainThumbnails}
+	 * @return OpenGL ID of a 64 by 64 texture, or 0 if it hasn't been drawn yet.
+	 */
+	public int terrainThumbnail(Artboard board) {
+
+		return terrainThumbnails.texture(board);
+
+	}
+
+	/**
+	 * Draws the terrain editor's thumbnails if one is open and they are out of date.
+	 *
+	 * @return Whether anything was drawn.
+	 */
+	@RenderThreadOnly public boolean renderTerrainThumbnails() {
+
+		CSSSProject project = project();
+		TileSet set = terrainThumbnailSet;
+		return project != null && set != null && project.getTileSets().contains(set) && terrainThumbnails.render(project , set , editVersion);
+
+	}
+
+	/**
+	 * Frees the terrain editor's thumbnails.
+	 */
+	@RenderThreadOnly public void shutDownTerrainThumbnails() {
+
+		terrainThumbnails.shutDown();
+
+	}
+
+	/**
+	 * Renders the outline of the artboard under the cursor if the current brush is the add frame brush.
+	 *
+	 * @param frame a NanoVG frame to render with
+	 */
+	@RenderThreadOnly public void renderAddFrameBrush(SCNanoVGFrame frame) {
+		
+		if(currentBrush == theAddFrameBrush) theAddFrameBrush.render(frame , this);
+		
+	}
+	
+	/**
+	 * Renders the Select Area selection's outline while the Select Area brush is current, and also while the script brush is, so the user
+	 * sees what a script reading the selection will act on.
 	 * 
 	 * @param frame a NanoVG frame to render with
 	 */
 	@RenderThreadOnly public void renderSelectingBrushBounder(SCNanoVGFrame frame) {
 		
-		if(currentBrush instanceof CSSSSelectingBrush x) x.renderBounder(frame); 
+		if(currentBrush == theSelectAreaBrush) theSelectAreaBrush.renderBounder(frame);
+		else if(currentBrush != null && currentBrush == theScriptBrush) theSelectAreaBrush.renderSelectionOutline(frame , this);
 		
+	}
+	
+	/**
+	 * Renders the selectors of the break apart menu, if it is open.
+	 *
+	 * @param frame a NanoVG frame to render with
+	 */
+	@RenderThreadOnly public void renderBreakApartPreview(SCNanoVGFrame frame) {
+
+		breakApartRender.render(frame);
+
+	}
+
+	/**
+	 * Draws the results of NVQ previews that are showing: the condition highlight and the overlap tester.
+	 *
+	 * @param frame a NanoVG frame to render with
+	 */
+	@RenderThreadOnly public void renderNVQOverlays(SCNanoVGFrame frame) {
+
+		nvqOverlay.render(frame);
+
+	}
+
+	/**
+	 * Returns the NVQ document of the current project that previews query.
+	 *
+	 * @return The preview document's keeper.
+	 */
+	public NVQPreview nvqPreview() {
+
+		return nvqPreview;
+
+	}
+
+	/**
+	 * Returns what draws NVQ preview results over the canvas.
+	 *
+	 * @return The NVQ overlay.
+	 */
+	public NVQOverlay nvqOverlay() {
+
+		return nvqOverlay;
+
+	}
+
+	/**
+	 * Returns a number that goes up each time an event is done, undone or redone.
+	 *
+	 * @return The edit count.
+	 */
+	public long editVersion() {
+
+		return editVersion;
+
+	}
+
+	/**
+	 * Opens the overlap tester, which places masks of two artboards against each other and shows what NVQ's overlap queries report.
+	 *
+	 * @param layerType the layer type both masks start on
+	 */
+	public void startOverlapTester(NonVisualLayerPrototype layerType) {
+
+		engine.startOverlapTester(layerType);
+
+	}
+
+	/**
+	 * Opens the menu that gives a nonvisual value to every texel with art on every artboard, as a starting point for data like hurtboxes.
+	 */
+	public void startApplyNonVisualValue() {
+
+		engine.startApplyNonVisualValue();
+
+	}
+
+	/**
+	 * Sets what the break apart preview shows, or {@code null} to hide it.
+	 *
+	 * @param preview the current settings of the break apart menu, or {@code null}
+	 */
+	public void breakApartPreview(BreakApartLayout.Preview preview) {
+
+		breakApartRender.preview(preview);
+
+	}
+
+	/**
+	 * Makes the break apart brush the current brush, sending its clicks to {@code target}, until {@link #endBreakApartBrush()}. The animation
+	 * and Level Tiles panels are closed first, since each allows only its own brush, and neither can be opened until then.
+	 *
+	 * @param target the break apart menu
+	 */
+	public void beginBreakApartBrush(BreakApartBrushTarget target) {
+
+		//closing them first puts back the brush they replaced, which is the one to remember
+		hideAnimationPanel();
+		hideLevelTilesPanel();
+
+		if(breakApartBrushTarget == null) brushBeforeBreakApart = currentBrush;
+		breakApartBrushTarget = target;
+		setBrushTo(theSelectSelectorBrush);
+
+	}
+
+	/**
+	 * Stops the break apart brush and goes back to the brush used before it, or the pencil if that brush can't be used now.
+	 */
+	public void endBreakApartBrush() {
+
+		if(breakApartBrushTarget == null) return;
+
+		breakApartBrushTarget = null;
+		breakApartRender.clearHover();
+		setBrushTo(brushBeforeBreakApart != null && brushAllowed(brushBeforeBreakApart) ? brushBeforeBreakApart : thePencilBrush);
+
+	}
+
+	/**
+	 * Returns where the break apart brush sends its clicks, or {@code null} if it isn't in use.
+	 *
+	 * @return The break apart menu while one of its groups selects by brush, or {@code null}.
+	 */
+	public BreakApartBrushTarget breakApartBrushTarget() {
+
+		return breakApartBrushTarget;
+
+	}
+
+	/**
+	 * Outlines the cell under the break apart brush.
+	 *
+	 * @param left left world coordinate of the cell
+	 * @param bottom bottom world coordinate of the cell
+	 * @param right right world coordinate of the cell
+	 * @param top top world coordinate of the cell
+	 * @param color RGBA color of the outline
+	 */
+	public void breakApartHover(float left , float bottom , float right , float top , int color) {
+
+		breakApartRender.hover(left , bottom , right , top , color);
+
+	}
+
+	/**
+	 * Stops outlining a cell under the break apart brush.
+	 */
+	public void clearBreakApartHover() {
+
+		breakApartRender.clearHover();
+
+	}
+
+	/**
+	 * Returns how many selectors of {@code preview} are empty, or 0 if they have not been checked yet.
+	 *
+	 * @param preview a preview of the break apart menu
+	 * @return Number of empty selectors.
+	 */
+	public int numberEmptyBreakApartSelectors(BreakApartLayout.Preview preview) {
+
+		return breakApartRender.numberEmpty(preview);
+
 	}
 	
 	/**
@@ -773,7 +1316,7 @@ public class Editor implements SCShutDown {
 	 */
 	@RenderThreadOnly public void renderSelectingBrushRender() {
 		
-		if(currentBrush instanceof CSSSSelectingBrush) CSSSSelectingBrush.renderSelectionRegion();
+		if(currentBrush == theSelectAreaBrush) Select_AreaBrush.renderSelectionRegion();
 		
 	}
 	
@@ -786,44 +1329,6 @@ public class Editor implements SCShutDown {
 		
 		if(!engine.isCursorHoveringUI() && currentBrush instanceof CSSSModifyingBrush && currentArtboard() != null) modifyingBounder.render(frame);
 		
-	}
-	
-	/**
-	 * Renders the palette bounder, the square that identifies the currently active palette pixel for when palette modification is current.
-	 * 
-	 * @param frame the NanoVG frame
-	 */
-	@RenderThreadOnly public void renderPaletteBounder(SCNanoVGFrame frame) {
-		
-		ArtboardPalette currentPalette = currentPalette();
-		if(!paletteUI.showing() || currentPalette == null) return;
-
-		/*
-		 * Here we render the small square that identifies what the current pixel is when we are rendering the palette/modifying it directly.
-		 * We first apply the zoom of the UI element. 
-		 * Then we find out whether the square is out of bounds of the UI element
-		 * If it is, we undo the zoom and return, otherwise we render it and undo the zoom.
-		 * 
-		 * glScissor doesn't work at culling the box if it is out of bounds. I don't know why.
-		 */
-		
-		TransformPosition palettePosition = currentPalette.position();
-		
-		SCNanoVG nano = engine.nanoVG();
-		nano.converter().camera(paletteUI.camera());
-
-		Vector2f bounderInScreenSpace = nano.worldToScreen(palettePosition.leftX() + paletteXIndex , palettePosition.bottomY() + paletteYIndex);
-		
-		if(!paletteUI.inBounds(bounderInScreenSpace.x, bounderInScreenSpace.y)) {
-					
-			nano.converter().camera(camera());
-			return;
-			
-		}
-		
-		paletteBounder.render(frame);
-		nano.converter().camera(camera());
-				
 	}
 	
 	/**
@@ -843,9 +1348,241 @@ public class Editor implements SCShutDown {
 	 * @param brush a {@code @Nullable} brush to make active
 	 */
 	public void setBrushTo(CSSSBrush brush) {
-		
+
+		//while the animation panel is open, clicking artboards adds them to the animation, so no other brush can be used
+		if(isAnimationPanelShowing() && brush != theAddFrameBrush) return;
+		//and while the Level Tiles panel is open, clicking artboards paints their levels
+		if(isLevelTilesShowing() && brush != theTilesBrush) return;
+		//and while a break apart group selects by brush, clicking the artboard picks its selectors
+		if(breakApartBrushTarget != null && brush != theSelectSelectorBrush) return;
+		if(brush != null && !brushAllowed(brush)) return;
+
+		//leaving the select area brush puts back anything it had picked up
+		if(brush != currentBrush) {
+
+			cancelSelectAreaBrush();
+			cancelTextNotePlacer();
+
+		}
+
 		this.currentBrush = brush;
-		
+
+	}
+
+	private void cancelTextNotePlacer() {
+
+		if(textNotePlacer.active()) rendererPost(textNotePlacer::cancel);
+
+	}
+
+	private void updateTextNotePlacer() {
+
+		try {
+
+			rendererPost(() -> textNotePlacer.update(this)).get();
+
+		} catch (InterruptedException | ExecutionException e) {
+
+			e.printStackTrace();
+
+		}
+
+	}
+
+	/**
+	 * Opens the text menu for making new text, unless a text menu is open.
+	 */
+	public void startTextMenu() {
+
+		engine.startTextMenu(null);
+
+	}
+
+	/**
+	 * Opens the text menu for editing a text note, unless a text menu is open.
+	 *
+	 * @param note a note of the current project
+	 */
+	public void startEditTextNote(TextNote note) {
+
+		engine.startTextMenu(note);
+
+	}
+
+	/**
+	 * Makes colors, such as rasterized text, follow the cursor with the select area brush until a left click pastes them into the artboard
+	 * under the cursor. The colors replace the contents of the clipboard.
+	 *
+	 * @param colors grid indexed {@code [row][column]} from the bottom left in the format of the visual palette, {@code null} where there
+	 * 				 is no pixel
+	 */
+	public void floatIntoArtboard(ColorPixel[][] colors) {
+
+		clipboard.setVisual(colors);
+		//the select area brush can't be chosen while the animation or Level Tiles panel is open
+		if(animationPanel.showing()) toggleAnimationPanel();
+		hideLevelTilesPanel();
+		setBrushTo(theSelectAreaBrush);
+		theSelectAreaBrush.floatClipboard();
+
+	}
+
+	/**
+	 * Makes a new text note follow the cursor until a left click adds it to the current project.
+	 *
+	 * @param note a note that is in no project
+	 */
+	public void placeNewTextNote(TextNote note) {
+
+		CSSSProject project = project();
+		if(project == null) return;
+		rendererPost(() -> textNotePlacer.startNew(project , note));
+
+	}
+
+	/**
+	 * Makes a text note of the current project follow the cursor until a left click places it.
+	 *
+	 * @param note a note of the current project
+	 */
+	public void moveTextNote(TextNote note) {
+
+		CSSSProject project = project();
+		if(project == null) return;
+		rendererPost(() -> textNotePlacer.startMove(project , note));
+
+	}
+
+	/**
+	 * Draws the text notes of the current project and a new note being placed.
+	 *
+	 * @param projection projection matrix of the camera
+	 * @param view view matrix of the camera
+	 */
+	@RenderThreadOnly public void renderTextNotes(Matrix4f projection , Matrix4f view) {
+
+		CSSSProject project = project();
+		if(project != null) project.renderTextNotes(projection , view);
+		textNotePlacer.render(projection , view);
+
+	}
+
+	/**
+	 * Cancels any move, scale, rotate or floating paste the select area brush is in the middle of, if it is the current brush.
+	 */
+	private void cancelSelectAreaBrush() {
+
+		if(currentBrush instanceof Select_AreaBrush selectArea) rendererPost(selectArea::cancel);
+
+	}
+
+	/**
+	 * Returns the clipboard used by the select area brush.
+	 *
+	 * @return The clipboard.
+	 */
+	public RegionClipboard clipboard() {
+
+		return clipboard;
+
+	}
+
+	/**
+	 * Returns the Select Area brush's selection, which may be inactive.
+	 *
+	 * @return The Select Area selection.
+	 */
+	public PixelSelection selectAreaSelection() {
+
+		return theSelectAreaBrush.selection();
+
+	}
+
+	/**
+	 * Returns whether pixels copied from an artboard into the palette are pointed at the cells they were copied into, which only happens
+	 * while the primary palette is shown.
+	 *
+	 * @return Whether imports into the palette remap their source pixels.
+	 */
+	public boolean remapImports() {
+
+		return remapImports;
+
+	}
+
+	/**
+	 * Sets whether pixels copied from an artboard into the palette are pointed at the cells they were copied into.
+	 *
+	 * @param remap whether imports remap their source pixels
+	 */
+	public void remapImports(boolean remap) {
+
+		remapImports = remap;
+
+	}
+
+	/**
+	 * Returns whether the Select Area selection can be copied into a subregion of the palette: it is on an artboard rather than the palette,
+	 * and that artboard's active layer is visual and shown.
+	 *
+	 * @return Whether {@link #importSelectionInto(Subregion)} would copy anything.
+	 */
+	public boolean canImportSelection() {
+
+		PixelSelection selection = theSelectAreaBrush.selection();
+		if(!selection.active() || selection.artboard() instanceof PaletteArtboard) return false;
+		Artboard artboard = selection.artboard();
+		return artboard.isActiveLayerVisual() && !artboard.activeLayer().hiding();
+
+	}
+
+	/**
+	 * Copies the active layer's pixels in the Select Area selection into the shown palette with its top left corner at the top left of
+	 * {@code region}, cut to the size of {@code region}, and points the copied pixels at their new cells if {@link #remapImports()}.
+	 *
+	 * @param region a subregion of the current project's palettes
+	 */
+	public void importSelectionInto(Subregion region) {
+
+		CSSSProject project = project();
+		if(project == null || !canImportSelection()) return;
+
+		PixelSelection selection = theSelectAreaBrush.selection();
+		Artboard artboard = selection.artboard();
+		int leftX = selection.leftX() , bottomY = selection.bottomY() , width = selection.width() , height = selection.height();
+		boolean remap = remapImports;
+		boolean[][] mask = selection.mask();
+
+		rendererPost(() -> {
+
+			PaletteArtboard canvas = project.paletteSet().shown().canvas();
+			ArtboardPalette palette = canvas.activeLayer().palette();
+
+			//images read from the top, so a selection taller than the subregion loses its bottom rows
+			int keptWidth = Math.min(width , region.width()) , keptHeight = Math.min(height , region.height());
+			int keptBottomY = bottomY + height - keptHeight;
+
+			ColorPixel[][] colors = RegionClipboard.colorsOf(artboard , leftX , keptBottomY , keptWidth , keptHeight);
+			LookupPixel[][] contents = new LookupPixel[keptHeight][keptWidth];
+			for(int row = 0 ; row < keptHeight ; row++) for(int col = 0 ; col < keptWidth ; col++) {
+
+				//a lasso only copies the pixels inside its shape
+				boolean selected = mask == null || mask[row + keptBottomY - bottomY][col];
+				if(selected && colors[row][col] != null) contents[row][col] = palette.putOrGetColors(colors[row][col]);
+
+			}
+
+			eventPush(new ImportToPaletteEvent(
+				canvas ,
+				region.leftX() ,
+				region.bottomY() + region.height() - keptHeight ,
+				contents ,
+				new RegionClipboard.Source(artboard , artboard.activeLayer() , leftX , keptBottomY) ,
+				remap
+			));
+
+		});
+
 	}
 	
 	/**
@@ -868,9 +1605,119 @@ public class Editor implements SCShutDown {
 	 * @return Abstract {@code Pixe} containing values for the active color.
 	 */
 	public Pixel currentColor() {
-		
-		return referencingPaletteDirectly() ? selectedColorIndices() : selectedColorValues();
-		
+
+		return usingPaletteCell() ? currentColorIndices : currentColor;
+
+	}
+
+	/**
+	 * Returns whether brushes draw with a cell of the palette rather than a color: a cell was picked last, and an artboard's visual layer
+	 * is being drawn on rather than the palette editor's palette.
+	 *
+	 * @return Whether {@link #currentColor()} is a palette cell.
+	 */
+	public boolean usingPaletteCell() {
+
+		if(!referencingPaletteDirectly || currentColorIndices == null) return false;
+		CSSSProject project = project();
+		if(project == null || project.paletteEditing()) return false;
+		Artboard current = project.currentArtboard();
+		return current == null || current.isActiveLayerVisual();
+
+	}
+
+	/**
+	 * Returns the cell of the palette most recently picked, whether or not brushes are drawing with it, or {@code null} if none was.
+	 *
+	 * @return The active cell, or {@code null}.
+	 */
+	public LookupPixel activeCell() {
+
+		return currentColorIndices;
+
+	}
+
+	/**
+	 * Picks cell {@code (x , y)} of the palette. Outside the palette editor brushes then draw with the cell, and it becomes the newest of
+	 * the recent cells. In the palette editor, which edits colors, the color picker takes the cell's color instead.
+	 *
+	 * @param x x index of a cell
+	 * @param y y index of a cell
+	 */
+	public void selectPaletteCell(int x , int y) {
+
+		CSSSProject project = project();
+		if(project == null) return;
+
+		if(project.paletteEditing()) {
+
+			ColorPixel color = project.paletteSet().shown().palette().get(x , y);
+			setSelectedColor(color);
+			if(leftSidePanel != null) leftSidePanel.setColor(color);
+			return;
+
+		}
+
+		currentColorIndices = new IndexPixel(x , y);
+		referencingPaletteDirectly = true;
+
+		if(project != recentCellsProject) {
+
+			numberRecentCells = 0;
+			recentCellsProject = project;
+
+		}
+
+		int packed = y * 256 + x;
+		int found = numberRecentCells;
+		for(int i = 0 ; i < numberRecentCells ; i++) if(recentCells[i] == packed) found = i;
+		int last = Math.min(found , RECENT_CELLS - 1);
+		for(int i = last ; i > 0 ; i--) recentCells[i] = recentCells[i - 1];
+		recentCells[0] = packed;
+		if(found == numberRecentCells && numberRecentCells < RECENT_CELLS) numberRecentCells++;
+
+	}
+
+	/**
+	 * Returns how many recent cells there are for the current project.
+	 *
+	 * @return Number of recent cells.
+	 */
+	public int numberRecentCells() {
+
+		return project() == recentCellsProject ? numberRecentCells : 0;
+
+	}
+
+	/**
+	 * Returns a recent cell as {@code y * 256 + x}, newest first.
+	 *
+	 * @param index index of a recent cell, below {@link #numberRecentCells()}
+	 * @return The recent cell.
+	 */
+	public int recentCell(int index) {
+
+		return recentCells[index];
+
+	}
+
+	/*
+	 * Gives a new shape or line the active cell if brushes draw with one, so it draws with that cell rather than a color.
+	 */
+	private <T extends LiveObject> T withActiveCell(T object) {
+
+		if(object == null || !usingPaletteCell()) return object;
+		LookupPixel cell = currentColorIndices;
+		if(object instanceof Line asLine) asLine.cell(cell);
+		else if(object instanceof Shape asShape) {
+
+			asShape.borderCell(cell);
+			asShape.fillCell(cell);
+
+		}
+
+		return object;
+
 	}
 	
 	/**
@@ -983,7 +1830,7 @@ public class Editor implements SCShutDown {
 	 */
 	public void setLHSSelectedColor(final ColorPixel pixel) {
 		
-		leftSidePanel.setColor(pixel);
+		if(leftSidePanel != null) leftSidePanel.setColor(pixel);
 	
 	}
 
@@ -997,7 +1844,7 @@ public class Editor implements SCShutDown {
 	 */
 	public void setLHSSelectedColor(byte r , byte g , byte b , byte a) {
 		
-		leftSidePanel.setColor(r , g , b,  a);
+		if(leftSidePanel != null) leftSidePanel.setColor(r , g , b,  a);
 	
 	}
 	
@@ -1026,21 +1873,10 @@ public class Editor implements SCShutDown {
 		if(pixel instanceof ColorPixel asColor) {
 			
 			setSelectedColor(asColor.r() , asColor.g() , asColor.b() , asColor.a());
-			leftSidePanel.setColor(asColor.r() , asColor.g() , asColor.b() , asColor.a());
+			if(leftSidePanel != null) leftSidePanel.setColor(asColor.r() , asColor.g() , asColor.b() , asColor.a());
 			
-		} else if (pixel instanceof LookupPixel asLookup) {
-			
-			ArtboardPalette current = currentPalette();
-			if(current == null) return;
-			
-			ColorPixel color = current.get(asLookup.lookupX() , asLookup.lookupY());
-
-			setSelectedColor(color.r() , color.g() , color.b() , color.a());
-			leftSidePanel.setColor(color.r() , color.g() , color.b() , color.a());
-		
-			paletteXIndex = asLookup.lookupX() ; paletteYIndex = asLookup.lookupY();
-			
-		}
+		//a cell picked from the palette, such as by the eye dropper
+		} else if (pixel instanceof LookupPixel asLookup) selectPaletteCell(asLookup.unsignedLookupX() , asLookup.unsignedLookupY());
 		
 	}
 	
@@ -1053,11 +1889,13 @@ public class Editor implements SCShutDown {
 	 * @param a alpha channel for the new selected color
 	 */
 	public void setSelectedColor(byte r , byte g , byte b , byte a) {
-		
+
 		ArtboardPalette current = currentPalette();
 		if(current == null) return;
 		currentColor.set(r, g, b, a);
-				
+		//a color was picked, so brushes draw with it rather than a palette cell
+		referencingPaletteDirectly = false;
+
 	}
 	
 	/**
@@ -1096,7 +1934,11 @@ public class Editor implements SCShutDown {
 				project.initialize();
 				project.createVisualLayer("Layer 1");
 				project.createVisualLayer("Layer 2");
-				project.createNonVisualLayer("Nonvisual" , 2);
+				project.addLayerType(NonVisualLayerPrototype.flags("Hits" , 4 , List.of(
+					new NonVisualLayerPrototype.FlagBit(0 , "head" , 0xff4040) ,
+					new NonVisualLayerPrototype.FlagBit(1 , "body" , 0x40c0ff)
+				)));
+				project.nonVisualSchema().addTagType(new TagTypeDefinition("Grounded" , PayloadKind.NONE , false , 0 , 0 , null));
 				project.createAnimation("Default Animation");
 				project.createArtboard(100 , 100);
 				return project;
@@ -1202,12 +2044,97 @@ public class Editor implements SCShutDown {
 	}
 
 	/**
-	 * Creates a UI element for creating a new nonvisual layer.
+	 * Creates a UI element for making a new nonvisual layer type.
 	 */
-	public void startNewNonVisualLayer() {
-		
-		engine.startNewNonVisualLayer();
-		
+	public void startNewLayerType() {
+
+		engine.startNewLayerType();
+
+	}
+
+	/**
+	 * Creates a UI element for making a new tile set.
+	 */
+	public void startNewTileSet() {
+
+		engine.startNewTileSet();
+
+	}
+
+	/**
+	 * Creates a UI element for renaming a tile set.
+	 *
+	 * @param tileSet a tile set of the current project
+	 */
+	public void startRenameTileSet(TileSet tileSet) {
+
+		engine.startRenameTileSet(tileSet);
+
+	}
+
+	/**
+	 * Starts renaming a picker group of a tile set.
+	 *
+	 * @param tileSet a tile set of the current project
+	 * @param group one of its groups
+	 */
+	public void startRenameTileGroup(TileSet tileSet , TileGroup group) {
+
+		engine.startRenameTileGroup(tileSet , group);
+
+	}
+
+	/**
+	 * Opens the terrain editor for a tile set.
+	 *
+	 * @param tileSet a tile set of the current project
+	 */
+	public void startTerrainEditor(TileSet tileSet) {
+
+		engine.startTerrainEditor(tileSet);
+
+	}
+
+	/**
+	 * Opens the Export Tile Set dialogue for a tile set.
+	 *
+	 * @param tileSet a tile set of the current project
+	 */
+	public void startExportTileSet(TileSet tileSet) {
+
+		engine.startExportTileSet(tileSet);
+
+	}
+	
+	/**
+	 * Creates a UI element for editing the named bits of a flags layer type.
+	 *
+	 * @param flags a flags layer type of the current project
+	 */
+	public void startEditFlagBits(NonVisualLayerPrototype flags) {
+
+		engine.startEditFlagBits(flags);
+
+	}
+
+	/**
+	 * Creates a UI element for making a new tag type.
+	 */
+	public void startNewTagType() {
+
+		engine.startNewTagType();
+
+	}
+
+	/**
+	 * Creates a UI element for making a new enumeration, or editing one.
+	 *
+	 * @param editing an enumeration to edit, or {@code null} to make a new one
+	 */
+	public void startEnumerationMenu(NVQEnumeration editing) {
+
+		engine.startEnumerationMenu(editing);
+
 	}
 
 	/**
@@ -1217,6 +2144,35 @@ public class Editor implements SCShutDown {
 		
 		engine.startNewArtboard();
 		
+	}
+
+	/**
+	 * Creates a UI element for breaking the current artboard apart into many artboards.
+	 */
+	public void startBreakApart() {
+
+		engine.startBreakApart();
+
+	}
+
+	/**
+	 * Creates a UI element for renaming the current artboard.
+	 */
+	public void startRenameArtboard() {
+
+		engine.startRenameArtboard();
+
+	}
+
+	/**
+	 * Creates a UI element for renaming an animation.
+	 *
+	 * @param animation an animation of the current project
+	 */
+	public void startRenameAnimation(cs.csss.project.Animation animation) {
+
+		engine.startRenameAnimation(animation);
+
 	}
 
 	/**
@@ -1237,17 +2193,6 @@ public class Editor implements SCShutDown {
 		
 	}
 	
-	/**
-	 * Creates a UI element for setting a custom time for an animation frame.
-	 * 
-	 * @param index index of an animation frame
-	 */
-	public void startAnimationFrameCustomTimeInput(int index) {
-		
-		engine.startAnimationFrameCustomTimeInput(index);
-		
-	}
-
 	/**
 	 * Creates an UI element for setting the simulation frame rate for real time mode.
 	 * <p>
@@ -1281,17 +2226,6 @@ public class Editor implements SCShutDown {
 	}
 	
 	/**
-	 * Creates an UI element for setting the swap type of a frame at the given index.
-	 * 
-	 * @param index index of a frame of an animation whose swap time is being adjusted
-	 */
-	public void startSetAnimationFrameSwapType(int index) {
-		
-		engine.startSetAnimationFrameSwapType(index);
-		
-	}
-
-	/**
 	 * Creates an UI element for setting the rank of a visual layer.
 	 * 
 	 * @param layer visual layer whose rank is being changed
@@ -1323,15 +2257,6 @@ public class Editor implements SCShutDown {
 	}
 
 	/**
-	 * Creates an UI element for creating a text box.
-	 */
-	public void startAddText() {
-		
-		engine.startAddText();
-		
-	}
-	
-	/**
 	 * Creates a UI for customizing the style of the UI.
 	 */
 	public void startUICustomizer() {
@@ -1356,7 +2281,7 @@ public class Editor implements SCShutDown {
 	 * @param line the line whose control points are being reordered
 	 * @param controlPointOriginalIndex the index of the control point to move somewhere else
 	 */
-	public void startReorderControlPoint(Artboard artboard , BezierLine line , int controlPointOriginalIndex) {
+	public void startReorderControlPoint(Artboard artboard , PointLine line , int controlPointOriginalIndex) {
 		
 		engine.startReorderControlPoint(artboard , line , controlPointOriginalIndex);
 		
@@ -1408,6 +2333,55 @@ public class Editor implements SCShutDown {
 		return animationPanel;
 		
 	}
+
+	/**
+	 * Returns the right hand side panel.
+	 *
+	 * @return The right hand side panel.
+	 */
+	public RHSPanel rightSidePanel() {
+
+		return rightSidePanel;
+
+	}
+
+	/**
+	 * Zooms and moves the camera so {@code artboard} just fits in the part of the canvas no panel covers: between the left and right side 
+	 * panels, below the file panel, and above the animation panel if it is showing. If the panels leave no space, the camera is only 
+	 * centered on {@code artboard}.
+	 *
+	 * @param artboard an artboard of the current project
+	 */
+	public void moveCameraToFit(Artboard artboard) {
+
+		SCOrthographicCamera camera = engine.camera();
+		int 
+			left = leftSidePanel.rightX() , 
+			right = rightSidePanel.leftX() , 
+			top = FilePanel.HEIGHT , 
+			bottom = slotPanelUI() != null ? panelSlot.topY() : engine.windowSize()[1];
+		int width = right - left , height = bottom - top;
+
+		if(width <= 0 || height <= 0) {
+
+			project().moveCameraTo(artboard);
+			return;
+
+		}
+
+		//world units per pixel are proportional to the zoom, so scaling the zoom by the wanted ratio over the current one fits the artboard
+		float[] world = new float[2];
+		float worldPerPixel = engine.screenToWorld(0 , 1 , world)[1];
+		worldPerPixel = Math.abs(worldPerPixel - engine.screenToWorld(0 , 0 , world)[1]);
+		float wanted = Math.max(artboard.width() / (float) width , artboard.height() / (float) height);
+		camera.zoom(camera.zoom() * wanted / worldPerPixel);
+
+		//moves the world point now at the middle of the space onto the artboard's middle
+		float screenX = left + width / 2f , screenY = top + height / 2f;
+		engine.screenToWorld(screenX , screenY , world);
+		camera.translate(world[0] - artboard.midX() , world[1] - artboard.midY() , 0f);
+
+	}
 	
 	/**
 	 * Returns whether the cursor's coordinates are within the animation frame panel.
@@ -1420,20 +2394,6 @@ public class Editor implements SCShutDown {
 		int[] frameDimensions = animationPanel.dimensionsOfAnimationFrameSlot();
 		
 		return isCursorInBounds(frameCorner[0] , frameCorner[1] , frameDimensions[0] , frameDimensions[1]);
-		
-	}
-	
-	/**
-	 * Returns whether the cursor is hovering the palette UI.
-	 * 
-	 * @return Whether the cursor is hovering the palette UI.
-	 */
-	public boolean cursorHoveringPaletteUI() {
-		
-		float[] frameCorner = paletteUI.positions();
-		float[] frameDimensions = paletteUI.dimensions();
-		
-		return isCursorInBounds((int)frameCorner[0] , (int)frameCorner[1] , (int) frameDimensions[0] , (int) frameDimensions[1]);
 		
 	}
 	
@@ -1461,12 +2421,149 @@ public class Editor implements SCShutDown {
 	}
 	
 	/**
-	 * Toggles on or off the animation panel.
+	 * Toggles on or off the animation panel. The animation panel, the Tile Set Editor and the Level Tiles panel take the same place, so
+	 * opening one closes the others.
 	 */
 	public void toggleAnimationPanel() {
-		
+
+		//it would force its own brush while a break apart group selects by brush
+		if(!animationPanel.showing() && breakApartBrushTarget != null) return;
+
+		if(!animationPanel.showing()) {
+
+			//closing them first puts back the brush they replaced, which is the one to remember
+			hideTileSetPanel();
+			hideLevelTilesPanel();
+			brushBeforePanel = currentBrush;
+
+		}
+
 		animationPanel.toggleShow();
+
+		theAddFrameBrush.clearRejection();
+		setBrushTo(animationPanel.showing() ? theAddFrameBrush : brushBeforePanel);
+
+	}
+
+	/**
+	 * Toggles on or off the Tile Set Editor, which authors tile sets from artboards. It leaves the brush as it is.
+	 */
+	public void toggleTileSetPanel() {
+
+		if(!tileSetPanel.showing()) {
+
+			hideAnimationPanel();
+			hideLevelTilesPanel();
+			tileThumbnails.markStale();
+
+		}
+
+		tileSetPanel.toggleShow();
+
+	}
+
+	/**
+	 * Closes the Tile Set Editor if it is open.
+	 */
+	public void hideTileSetPanel() {
+
+		if(tileSetPanel != null && tileSetPanel.showing()) toggleTileSetPanel();
+
+	}
+
+	/**
+	 * Returns whether the Tile Set Editor is showing.
+	 *
+	 * @return Whether the Tile Set Editor is showing.
+	 */
+	public boolean isTileSetPanelShowing() {
+
+		//null while the editor is being constructed; the file panel's radio reads this when it is created, before the panel is
+		return tileSetPanel != null && tileSetPanel.showing();
+
+	}
+
+	/**
+	 * Toggles on or off the Level Tiles panel, which builds levels on artboards from loaded tile sets. While it is open, the Tiles brush is the
+	 * only brush.
+	 */
+	public void toggleLevelTilesPanel() {
+
+		//it would force its own brush while a break apart group selects by brush
+		if(!levelTiles.panel().showing() && breakApartBrushTarget != null) return;
+
+		if(!levelTiles.panel().showing()) {
+
+			//closing them first puts back the brush they replaced, which is the one to remember
+			hideAnimationPanel();
+			hideTileSetPanel();
+			brushBeforePanel = currentBrush;
+			rendererPost(followLevelTiles);
+
+		}
+
+		levelTiles.panel().toggleShow();
+		setBrushTo(levelTiles.panel().showing() ? theTilesBrush : brushBeforePanel);
+
+	}
+
+	/**
+	 * Closes the Level Tiles panel if it is open.
+	 */
+	public void hideLevelTilesPanel() {
+
+		if(levelTiles != null && levelTiles.panel().showing()) toggleLevelTilesPanel();
+
+	}
+
+	/**
+	 * Returns whether the Level Tiles panel is showing.
+	 *
+	 * @return Whether the Level Tiles panel is showing.
+	 */
+	public boolean isLevelTilesShowing() {
+
+		//null while the editor is being constructed, as for the Tile Set Editor
+		return levelTiles != null && levelTiles.panel().showing();
+
+	}
+
+	/**
+	 * Makes {@code artboard} the current artboard, for choosing one other than by clicking it with a brush that does so.
+	 *
+	 * @param artboard an artboard of the current project
+	 */
+	public void selectArtboard(Artboard artboard) {
+
+		CSSSProject project = project();
+		if(project == null || project.currentArtboard() == artboard) return;
+
+		project.currentArtboard(artboard);
+		//shapes and lines are placed in their artboard's pixels, so the active ones only make sense on the artboard they belong to
+		activeLine = null;
+		activeShape = null;
+		objectToReveal = null;
+
+	}
+	
+	/**
+	 * Closes the animation panel if it is open.
+	 */
+	public void hideAnimationPanel() {
 		
+		if(animationPanel != null && animationPanel.showing()) toggleAnimationPanel();
+		
+	}
+
+	/**
+	 * Returns the current UI theme, or {@code null} if Nuklear's default style is in use.
+	 *
+	 * @return The current theme, or {@code null}.
+	 */
+	public UITheme currentTheme() {
+
+		return engine.currentTheme();
+
 	}
 
 	/**
@@ -1476,7 +2573,8 @@ public class Editor implements SCShutDown {
 	 */
 	public boolean isAnimationPanelShowing() {
 		
-		return animationPanel.showing();
+		//null while the editor is being constructed; the file panel's checkbox reads this when it is created, before the animation panel is
+		return animationPanel != null && animationPanel.showing();
 		
 	}
 	
@@ -1530,8 +2628,14 @@ public class Editor implements SCShutDown {
 		
 		Artboard current = project.currentArtboard();
 		
-		//unset any active line during this
-		if(current != oldCurrent) activeLine = null;
+		//shapes and lines are placed in their artboard's pixels, so the active ones only make sense on the artboard they belong to
+		if(current != oldCurrent) {
+
+			activeLine = null;
+			activeShape = null;
+			objectToReveal = null;
+
+		}
 		
 		if(project.freemoveMode()) {
 			
@@ -1631,8 +2735,36 @@ public class Editor implements SCShutDown {
 	 */
 	public boolean cursorInBoundsForBrush() {
 		
-		return !engine.wasMousePressedOverUI() && !engine.isCursorHoveringUI();
-		
+		//the resize triangles sit over the canvas beside their panels, and a press there is for the resizer
+		return !engine.wasMousePressedOverUI() && !engine.isCursorHoveringUI() && !panelSlot.engaged() && !leftSidePanel.resizerEngaged();
+
+	}
+
+	/**
+	 * Updates the panel resizers: the color panel's right edge, and the top edge of the panel showing in the panel slot, if any, with its
+	 * right edge while the inspector is minimized. They drag their edges and draw the resize triangles. Called after Nuklear renders, so the triangles are drawn over the UI.
+	 *
+	 * @param context the Nuklear context
+	 */
+	@RenderThreadOnly public void updateResizers(NkContext context) {
+
+		/*
+		 * The color panel's right edge and the slot's top edge meet near the color panel's bottom right corner, where one press would grab
+		 * both. A drag under way keeps its edge; otherwise the color panel's edge wins.
+		 */
+		leftSidePanel.updateResizer(context , rightSidePanel.leftX() , panelSlot.dragging());
+		panelSlot.update(context , leftSidePanel.resizerEngaged() ? null : slotPanelUI());
+
+	}
+
+	//the user interface of the panel showing in the panel slot, or null if none is
+	private SCUI slotPanelUI() {
+
+		if(animationPanel.showing()) return animationPanel.ui();
+		if(tileSetPanel.showing()) return tileSetPanel.ui();
+		if(levelTiles.panel().showing()) return levelTiles.panel().ui();
+		return null;
+
 	}
 	
 	/**
@@ -1644,6 +2776,21 @@ public class Editor implements SCShutDown {
 		
 		return engine.camera();
 		
+	}
+
+	/**
+	 * Converts a point from screen space to world space through the camera, storing the world x coordinate in {@code destination[0]} and
+	 * the world y coordinate in {@code destination[1]}.
+	 *
+	 * @param screenX x coordinate in screen space
+	 * @param screenY y coordinate in screen space
+	 * @param destination array of at least two floats to store the result in
+	 * @return {@code destination}.
+	 */
+	public float[] screenToWorld(float screenX , float screenY , float[] destination) {
+
+		return engine.screenToWorld(screenX , screenY , destination);
+
 	}
 	
 	/**
@@ -1665,145 +2812,130 @@ public class Editor implements SCShutDown {
 	}
 
 	/**
-	 * Starts a new menu to select and run an artboard script. Once one is selected, it is pushed as an event.
+	 * Starts a new menu to select and run an artboard script on the current artboard. The event the script makes is pushed. Scripts don't
+	 * run while a nonvisual layer is active, because nonvisual data follows the NVQ specification and scripts aren't given ways to edit it.
 	 */
-	public void startRunArtboardScript2() {
-		
-		if(currentArtboard() == null) return;
-		engine.startSelectScriptMenu("artboards", file -> {
-			
-			jython.registerArtboardScript(file);			
-			jython.runArtboardScript(this, file.getName());
-			
-		});
-		
-	}
-	
-	/**
-	 * Starts a new menu to select and run a project script. Once one is selected, it is pushed as an event.
-	 */
-	public void startRunProjectScript2() {
-		
-		if(project() == null) return;
-		engine.startSelectScriptMenu("projects", file -> {
-			
-			jython.registerProjectScript(file);
-			jython.runProjectScript(this , file.getName());
-			
-		});
-		
-	}
-	
-	/**
-	 * Starts a new menu to select a palette script. Once one is selected, it is run, creating a new palette.
-	 */
-	public void startRunPaletteScript2() {
-	
-		engine.startSelectScriptMenu("palettes", file -> {
-			
-			jython.registerPaletteScript(file);
-			jython.getPalette(this, file);
-			
-		});
-		
-	}
-	
-	/**
-	 * Starts a menu to select the current simple script brush.
-	 * 
-	 * @param radio the radio button whose tooltip will be updated to the selected brush's tooltip
-	 */
-	public void startSelectSimpleScriptBrush2(SCRadio radio) {
-		
-		engine.startSelectScriptMenu("simple brushes", file -> {
-			
-			jython.registerSimpleBrushScript(file);
-			theScriptBrush2 = jython.getSimpleBrush(this , file);
-			if(theScriptBrush2 != null) UIUtils.toolTip(radio, jython.getSimpleBrushInfo(file.getName()).tooltip());
-			
-		});
-		
+	public void startRunArtboardScript() {
+
+		if(currentArtboard() == null || refuseScriptsOnNonvisualLayers()) return;
+		engine.startSelectScriptMenu(ScriptType.ARTBOARD.associatedFolderName , file -> jython.runArtboardScript(this , file));
+
 	}
 
 	/**
-	 * Starts a menu to select the current modifying script brush.
-	 * 
-	 * @param radio the radio button whose tooltip will be updated to the selected brush's tooltip
+	 * Starts a new menu to select and run a project script on the current project. The event the script makes is pushed. Like artboard
+	 * scripts, project scripts don't run while a nonvisual layer is active.
 	 */
-	public void startSelectModifyingScriptBrush2(SCRadio radio) {
-		
-		engine.startSelectScriptMenu("modifying brushes", file -> {
-			
-			jython.registerModifyingBrushScript(file);
-			theModifyingScriptBrush2 = jython.getModifyingBrush(this , file);
-			if(theModifyingScriptBrush2 != null) UIUtils.toolTip(radio, jython.getModifyingBrushInfo(file.getName()).tooltip());
-			
-		});
-		
+	public void startRunProjectScript() {
+
+		if(project() == null || refuseScriptsOnNonvisualLayers()) return;
+		engine.startSelectScriptMenu(ScriptType.PROJECT.associatedFolderName , file -> jython.runProjectScript(this , file));
+
+	}
+
+	/*
+	 * Tells the user scripts can't run now and returns true if a nonvisual layer is active.
+	 */
+	private boolean refuseScriptsOnNonvisualLayers() {
+
+		if(!nonVisualLayerActive()) return false;
+		engine.newNotificationBox("Scripts Unavailable" , "Scripts can't run while a nonvisual layer is active.");
+		return true;
+
 	}
 
 	/**
-	 * Starts a menu to select the current selecting script brush.
-	 * 
-	 * @param radio the radio button whose tooltip will be updated to the selected brush's tooltip
+	 * Makes the script brush from the brush script in {@code file}, replacing the previous script brush, and makes it the current brush. If
+	 * the script can't make a brush, the reason is shown and no script brush is chosen. A Workshop script the user hasn't agreed to run is
+	 * made only once they agree.
+	 *
+	 * @param file a brush script
 	 */
-	public void startSelectSelectingScriptBrush2(SCRadio radio) {
-		
-		engine.startSelectScriptMenu("selecting brushes", file -> {
-			
-			jython.registerSelectingBrushScript(file);
-			theSelectingScriptBrush2 = jython.getSelectingBrush(this , file);
-			if(theSelectingScriptBrush2 != null) UIUtils.toolTip(radio, jython.getSelectingBrushInfo(file.getName()).tooltip());
-			
+	public void chooseScriptBrush(File file) {
+
+		engine.confirmWorkshopScript(file , () -> {
+
+			makeScriptBrush(file);
+			if(theScriptBrush != null) setBrushTo(theScriptBrush);
+
 		});
-		
+
 	}
-	
+
+	private void makeScriptBrush(File file) {
+
+		CSSSBrush previous = theScriptBrush;
+		theScriptBrush = jython.brush(file);
+		scriptBrushFileName = theScriptBrush != null ? file.getName() : null;
+		if(previous != theScriptBrush) CSSSBrush.forget(previous);
+		//the old brush stays current until another is picked, so don't leave it in use
+		if(currentBrush == previous && previous != null) setBrushTo(theScriptBrush != null ? theScriptBrush : thePencilBrush);
+
+	}
+
+	/**
+	 * Returns the file name of the script the script brush was made from, or {@code null} if none was chosen.
+	 *
+	 * @return File name of a script, or {@code null}.
+	 */
+	public String scriptBrushFileName() {
+
+		return scriptBrushFileName;
+
+	}
+
 	/**
 	 * Creates a UI menu for creating a new script.
 	 */
 	public void startCreateNewScript() {
-		
+
 		engine.startCreateNewScript();
-		
+
 	}
-	
-	/**
-	 * Renders the artboard palette in the UI element if possible.
-	 */
-	public void renderPalette() {
-		
-		if(!paletteUI.showing()) return;
-		ArtboardPalette currentPalette = currentPalette();
-		if(currentPalette == null) return;
-		paletteUI.renderPaletteInUI(currentPalette, engine.windowSize()[1]);
-		
-	}
-		
+
 	void startScriptArgumentInput(String scriptName, Optional<String> dialogueText , Consumer<String> onFinish) {
-		
+
 		engine.startScriptArgumentInput(scriptName, dialogueText, onFinish);
-		
+
 	}
-	
-	String asScriptName(EventScriptMeta eventScriptMeta) {
-		
-		return asScriptName(eventScriptMeta.scriptName());
-		
+
+	/**
+	 * Returns the executor that runs this editor's scripts.
+	 *
+	 * @return The script executor.
+	 */
+	public JythonScriptExecutor scripts() {
+
+		return jython;
+
 	}
-	
-	String asScriptName(BrushScriptMeta brushScriptMeta) {
-		
-		return asScriptName(brushScriptMeta.scriptName());
-		
+
+	/*
+	 * Reports an error the script brush raised and marks it failed, so the next update puts the pencil back instead of raising every frame.
+	 */
+	private void scriptBrushRaised(Exception error) {
+
+		ScriptErrors.report(scriptBrushFileName != null ? scriptBrushFileName : "Script Brush" , error);
+		scriptBrushFailed = true;
+
 	}
-	
-	String asScriptName(String string) {
-		
-		return string.substring(0, string.length() - 3);
-		
+
+	/*
+	 * Shows the errors scripts raised since the last update. Called from update, on the main thread, because notifications are UI.
+	 */
+	private void showScriptErrors() {
+
+		if(scriptBrushFailed) {
+
+			scriptBrushFailed = false;
+			if(currentBrush == theScriptBrush) setBrushTo(thePencilBrush);
+
+		}
+
+		ScriptErrors.drain((scriptName , message) -> engine.startNotification("Script Error: " + scriptName , message , null));
+
 	}
-	
+
 	/* DEBUG */
 	
 	/**
@@ -1859,95 +2991,282 @@ public class Editor implements SCShutDown {
 	}
 
 	/**
-	 * Returns the artboard palette UI.
-	 * 
-	 * @return The artboard palette UI.
-	 */
-	public ArtboardPaletteUI artboardPaletteUI() {
-		
-		return paletteUI;
-		
-	}
-	
-	/**
-	 * Toggles whether the palette is being referenced directly.
-	 */
-	public void togglePaletteReferenceMode() {
-		
-		eventPush(new TogglePaletteReferenceModeEvent(this));
-		
-		
-	}
-	
-	/**
-	 * Returns whether direct palette access is enabled.
-	 * 
-	 * @return Whether direct palette access is enabled.
+	 * Returns whether a palette cell was picked more recently than a color, see {@link #usingPaletteCell()}.
+	 *
+	 * @return Whether a palette cell was picked last.
 	 */
 	public boolean referencingPaletteDirectly() {
-		
+
 		return referencingPaletteDirectly;
-		
-	}
-	
-	/**
-	 * Returns whether the palette is being modified directly.
-	 *  
-	 * @return {@code true} if the palette modification mode is currently enabled.
-	 */
-	public boolean modifyingPaletteDirectly() {
-		
-		return modifyingPaletteDirectly;
-		
-	}
-	
-	/**
-	 * Toggles the state of whether direct access to the palette is enabled.
-	 */
-	public void toggleDirectPaletteAccess() {
-		
-		setReferencingPaletteDirectly(!referencingPaletteDirectly);
-		
-	}
-	
-	/**
-	 * Toggles the state of the direct palette access mode.
-	 */
-	public void toggleDirectPaletteModification() {
-		
-		setModifyingPaletteDirectly(!modifyingPaletteDirectly);
-		
+
 	}
 
 	/**
-	 * Sets whether the editor is in direct palette access mode.
-	 * 
-	 * @param nowReferencing whether the UI is now being modified
+	 * Returns whether the palette editor is open.
+	 *
+	 * @return Whether the palette editor is open.
 	 */
-	public void setReferencingPaletteDirectly(boolean nowReferencing) {
-		
-		this.referencingPaletteDirectly = nowReferencing;
-		ArtboardPalette current = currentPalette();
-		if(current != null && nowReferencing) {
-			
-			paletteXIndex = current.currentCol();
-			paletteYIndex = current.currentRow();
-			
-		}
-		
+	public boolean paletteEditing() {
+
+		CSSSProject project = project();
+		return project != null && project.paletteEditing();
+
 	}
-	
+
 	/**
-	 * Sets the state of whether the palette is being modified directly.
-	 * 
-	 * @param state whether the palette is being modified directly
+	 * Opens or closes the palette editor, which shows the shown palette in the scene to be drawn on, to the left of the artboards. The
+	 * artboards stay visible so their art can be selected and copied into the palette, but they can't be edited. The camera goes back to
+	 * where it was when the editor closes, and to where it was in the editor when it opens again unless the canvas moved.
 	 */
-	public void setModifyingPaletteDirectly(boolean state) {
-		
-		modifyingPaletteDirectly = state;
-				
+	public void togglePaletteEditor() {
+
+		CSSSProject project = project();
+		if(project == null) return;
+
+		boolean editing = !project.paletteEditing();
+		cancelSelectAreaBrush();
+		cancelTextNotePlacer();
+		activeLine = null;
+		activeShape = null;
+		objectToReveal = null;
+
+		SCOrthographicCamera camera = engine.camera();
+		if(editing) {
+
+			hideAnimationPanel();
+			hideTileSetPanel();
+			hideLevelTilesPanel();
+			viewBeforePaletteEditor.set(camera.viewTranslation());
+			zoomBeforePaletteEditor = camera.zoom();
+
+		} else {
+
+			paletteEditorView.set(camera.viewTranslation());
+			paletteEditorZoom = camera.zoom();
+			paletteEditorViewSaved = true;
+			paletteEditorViewProject = project;
+			PaletteArtboard canvas = project.paletteSet().shown().canvas();
+			paletteEditorCanvasX = canvas.leftX();
+			paletteEditorCanvasY = canvas.bottomY();
+
+		}
+
+		try {
+
+			rendererPost(() -> project.paletteEditing(editing)).get();
+
+		} catch (InterruptedException | ExecutionException e) {
+
+			e.printStackTrace();
+
+		}
+
+		if(editing) {
+
+			//opening places the canvas beside the artboards, so the saved view is only kept if the canvas didn't move since
+			PaletteArtboard canvas = project.paletteSet().shown().canvas();
+			boolean canvasStayed = canvas.leftX() == paletteEditorCanvasX && canvas.bottomY() == paletteEditorCanvasY;
+			if(paletteEditorViewSaved && paletteEditorViewProject == project && canvasStayed) {
+
+				camera.viewTranslation().set(paletteEditorView);
+				camera.zoom(paletteEditorZoom);
+
+			} else project.moveCameraTo(project.paletteSet().shown().canvas());
+
+		} else {
+
+			camera.viewTranslation().set(viewBeforePaletteEditor);
+			camera.zoom(zoomBeforePaletteEditor);
+
+		}
+
+		//the editor allows only some brushes, and outside it the subregion brush can't be used
+		if(!brushAllowed(currentBrush)) currentBrush = thePencilBrush;
+
 	}
-	
+
+	/**
+	 * Returns whether the current artboard's active layer is a nonvisual layer, whose values are painted instead of colors.
+	 *
+	 * @return Whether a nonvisual layer is active.
+	 */
+	public boolean nonVisualLayerActive() {
+
+		CSSSProject project = project();
+		Artboard current = project != null ? project.currentArtboard() : null;
+		return current != null && !current.isActiveLayerVisual();
+
+	}
+
+	/**
+	 * Returns whether {@code brush} can be chosen now: the subregion brush only in the palette editor, in the palette editor only the
+	 * brushes that edit colors of an image, and on a nonvisual layer only the brushes that paint, erase, fill, pick or copy values.
+	 *
+	 * @param brush a brush
+	 * @return Whether {@code brush} can be chosen.
+	 */
+	public boolean brushAllowed(CSSSBrush brush) {
+
+		//it edits only the break apart menu, so any layer or palette mode allows it, but only while the menu is using it
+		if(brush == theSelectSelectorBrush) return breakApartBrushTarget != null;
+
+		if(!paletteEditing()) {
+
+			if(brush == theSubregionBrush) return false;
+			//values are painted, erased, filled, picked and copied; shapes, lines, scripts and recoloring only make sense for colors
+			if(nonVisualLayerActive()) return
+				brush == thePencilBrush ||
+				brush == theEraserBrush ||
+				brush == theEyeDropper ||
+				brush == theFloodFill ||
+				brush == theSelectAreaBrush ||
+				brush == theArtboardSelector ||
+				brush == theAddFrameBrush ||
+				brush == theTilesBrush ||
+				brush == theSetOriginBrush;
+
+			return true;
+
+		}
+
+		return
+			brush == thePencilBrush ||
+			brush == theEraserBrush ||
+			brush == theEyeDropper ||
+			brush == theFloodFill ||
+			brush == theReplaceAllBrush ||
+			brush == theSelectAreaBrush ||
+			brush == theSubregionBrush;
+
+	}
+
+	/**
+	 * Makes cells of the palette follow the cursor with the select area brush until a left click pastes them into the artboard under the
+	 * cursor, keeping their cells. The cells replace the contents of the clipboard.
+	 *
+	 * @param lookups grid of cells indexed {@code [row][column]} from the bottom left, {@code null} where nothing is pasted
+	 * @param colors the colors of the cells, for pasting into the palette editor
+	 */
+	public void stampPaletteCells(LookupPixel[][] lookups , ColorPixel[][] colors) {
+
+		CSSSProject project = project();
+		if(project == null) return;
+		clipboard.setCells(lookups , colors , project.visualPalette());
+		if(animationPanel.showing()) toggleAnimationPanel();
+		hideLevelTilesPanel();
+		setBrushTo(theSelectAreaBrush);
+		theSelectAreaBrush.floatClipboard();
+
+	}
+
+	/**
+	 * Outlines {@code subregion} in the palette editor for the next frame, for a row of a panel that is hovered. Call every frame the row
+	 * is hovered.
+	 *
+	 * @param subregion a subregion of the current project
+	 */
+	public void hoveredSubregion(Subregion subregion) {
+
+		hoveredSubregion = subregion;
+
+	}
+
+	private void updateSubregionOverlay() {
+
+		outlinedSubregion = hoveredSubregion;
+		hoveredSubregion = null;
+		if(paletteEditing()) pushNanoRenderCallback(drawSubregions);
+		//the origin of the current artboard shows while it is being placed or the inspector's Origin section is open
+		if(currentBrush == theSetOriginBrush || originShownThisFrame) pushNanoRenderCallback(drawOrigin);
+		originShownThisFrame = false;
+		nvqOverlay.endFrame();
+
+	}
+
+	/**
+	 * Shows the current artboard's origin on the canvas this frame. The RHS panel calls this while its Origin section is open.
+	 */
+	public void showOrigin() {
+
+		originShownThisFrame = true;
+
+	}
+
+	/**
+	 * Draws a crosshair on the current artboard's origin, with a ring around it, kept a constant size on screen.
+	 */
+	private void drawOrigin(SCNanoVGFrame frame) {
+
+		CSSSProject project = project();
+		Artboard artboard = project != null ? project.currentArtboard() : null;
+		if(artboard == null || project.paletteEditing()) return;
+
+		float x = artboard.leftX() + (float) (artboard.frameData().originX() / 16777216.0);
+		float y = artboard.bottomY() + (float) (artboard.frameData().originY() / 16777216.0);
+		//world units per screen pixel, so the marker reads the same at every zoom
+		float left = engine.screenToWorld(0 , 0 , originScreenToWorld)[0];
+		float unit = Math.abs(engine.screenToWorld(1 , 0 , originScreenToWorld)[0] - left);
+		float arm = 8 * unit , ring = 4 * unit;
+		for(int pass = 0 ; pass < 2 ; pass++) {
+
+			//a dark outline under a light marker shows on any art
+			int color = pass == 0 ? 0x000000e0 : 0xffff40ff;
+			//stroke widths are screen pixels already; only points and radii are converted from world space
+			float width = pass == 0 ? 3f : 1.5f;
+			frame.newPath().moveTo(x - arm , y).lineTo(x + arm , y).moveTo(x , y - arm).lineTo(x , y + arm).strokeColor(color).strokeWidth(width).stroke().closePath();
+			frame.newPath().circle(x , y , ring).strokeColor(color).strokeWidth(width).stroke().closePath();
+
+		}
+
+	}
+
+	//colors subregions are outlined in, one after another, as RRGGBBAA
+	private static final int[] SUBREGION_COLORS = {0xff5050ff , 0x50d050ff , 0x5090ffff , 0xffc040ff , 0xd060ffff , 0x40e0e0ff};
+
+	/*
+	 * Outlines every subregion of the palette being edited, the hovered one in cyan, and dims everything outside the soloed one. Run by
+	 * NanoVG on the render thread.
+	 */
+	private void drawSubregions(SCNanoVGFrame frame) {
+
+		CSSSProject project = project();
+		if(project == null || !project.paletteEditing()) return;
+		PaletteSet set = project.paletteSet();
+		PaletteArtboard canvas = set.shown().canvas();
+
+		Subregion solo = set.solo();
+		if(solo != null) {
+
+			float left = canvas.artboardXToWorldX(0) , bottom = canvas.artboardYToWorldY(0);
+			float soloLeft = canvas.artboardXToWorldX(solo.leftX()) , soloBottom = canvas.artboardYToWorldY(solo.bottomY());
+			float soloRight = soloLeft + solo.width() , soloTop = soloBottom + solo.height();
+			float right = left + canvas.width() , top = bottom + canvas.height();
+			int dim = 0x000000a0;
+			frame.newPath().rectangle(left , bottom , canvas.width() , soloBottom - bottom).fillColor(dim).fill().closePath();
+			frame.newPath().rectangle(left , soloTop , canvas.width() , top - soloTop).fillColor(dim).fill().closePath();
+			frame.newPath().rectangle(left , soloBottom , soloLeft - left , solo.height()).fillColor(dim).fill().closePath();
+			frame.newPath().rectangle(soloRight , soloBottom , right - soloRight , solo.height()).fillColor(dim).fill().closePath();
+
+		}
+
+		int i = 0;
+		for(Subregion region : set.subregions()) {
+
+			int color = SUBREGION_COLORS[i++ % SUBREGION_COLORS.length];
+			frame
+				.newPath()
+				.rectangle(canvas.artboardXToWorldX(region.leftX()) , canvas.artboardYToWorldY(region.bottomY()) , region.width() , region.height())
+				.strokeColor(color)
+				.stroke()
+				.closePath();
+
+		}
+
+		Subregion hovered = outlinedSubregion;
+		if(hovered != null) outlineBox(frame , canvas , hovered.leftX() , hovered.bottomY() , hovered.leftX() + hovered.width() , hovered.bottomY() + hovered.height() , 0x00ffffff);
+
+	}
+
 	/**
 	 * Returns the dimensions of the window.
 	 *  
@@ -1957,6 +3276,17 @@ public class Editor implements SCShutDown {
 		
 		return engine.windowSize();
 		
+	}
+
+	/**
+	 * Writes the window's width and height into {@code destination}, without allocating.
+	 *
+	 * @param destination array of at least two elements
+	 */
+	public void windowDimensions(int[] destination) {
+
+		engine.windowSize(destination);
+
 	}
 	
 	/**
@@ -1972,23 +3302,94 @@ public class Editor implements SCShutDown {
 	}
 	
 	/**
-	 * Pushes a {@link RasterizeShapeEvent} event and handles validation.
-	 * 
-	 * @param shape shape to rasterize
+	 * Pushes a {@link DetachShapeEvent}, which leaves the pixels {@code shape} drew in its layer and removes the shape.
+	 *
+	 * @param artboard the artboard owning {@code shape}
+	 * @param shape shape to detach
 	 */
-	public void pushRasterizeShapeEvent(Shape shape) {
-		
-		Artboard currentArtboard = currentArtboard();
-		CorrectedResult correct = Artboards.worldCoordinatesToCorrectArtboardCoordinates(
-			currentArtboard ,
-			(int)shape.leftX() ,                               
-			(int)shape.bottomY(),                              
-			shape.textureWidth() ,
-			shape.textureHeight()                                     
-		);                                                     
-		
-		eventPush(new RasterizeShapeEvent(currentArtboard , shape , correct));
-		
+	public void pushDetachShapeEvent(Artboard artboard , Shape shape) {
+
+		eventPush(new DetachShapeEvent(artboard , shape , this));
+
+	}
+
+	/**
+	 * Outlines {@code object} on the canvas for the next frame, for a row of the RHS panel that is hovered. Call every frame the row is
+	 * hovered.
+	 *
+	 * @param object a shape or line
+	 * @param artboard the artboard owning {@code object}
+	 */
+	public void hoveredObject(LiveObject object , Artboard artboard) {
+
+		hoveredObjectArtboard = artboard;
+		hoveredObject = object;
+
+	}
+
+	/**
+	 * Asks the RHS panel to show the row of {@code object}, a shape or line picked on the canvas.
+	 *
+	 * @param object a shape or line, or {@code null}
+	 */
+	public void revealObject(LiveObject object) {
+
+		objectToReveal = object;
+
+	}
+
+	/**
+	 * Returns the shape or line the RHS panel should show the row of, or {@code null}.
+	 *
+	 * @return An object to reveal, or {@code null}.
+	 */
+	public LiveObject objectToReveal() {
+
+		return objectToReveal;
+
+	}
+
+	/*
+	 * Outlines the hovered object: a shape's box, or a line's pixels with its endpoints and control points. Run by NanoVG on the render
+	 * thread.
+	 */
+	private void outlineHoveredObject(SCNanoVGFrame frame) {
+
+		LiveObject object = outlinedObject;
+		Artboard artboard = outlinedObjectArtboard;
+		if(object == null || artboard == null) return;
+
+		int color = 0x00ffffff;
+		if(object instanceof Shape asShape) outlineBox(frame , artboard , asShape.leftX() , asShape.bottomY() , asShape.rightX() , asShape.topY() , color);
+		else if(object instanceof Line asLine) {
+
+			LivePixels pixels = asLine.pixels();
+			if(!pixels.isEmpty()) outlineBox(frame , artboard , pixels.minX() , pixels.minY() , pixels.maxX() + 1 , pixels.maxY() + 1 , color);
+			outlineBox(frame , artboard , asLine.endpoint1X() , asLine.endpoint1Y() , asLine.endpoint1X() + 1 , asLine.endpoint1Y() + 1 , color);
+			outlineBox(frame , artboard , asLine.endpoint2X() , asLine.endpoint2Y() , asLine.endpoint2X() + 1 , asLine.endpoint2Y() + 1 , color);
+			if(asLine instanceof PointLine asPoints) for(int i = 0 ; i < asPoints.numberControlPoints() ; i++) {
+
+				Vector2f point = asPoints.controlPoint(i);
+				int x = (int) point.x , y = (int) point.y;
+				outlineBox(frame , artboard , x , y , x + 1 , y + 1 , color);
+
+			}
+
+		}
+
+	}
+
+	//strokes the box between the given artboard pixel indices, right and top exclusive, one pixel outside it
+	private static void outlineBox(SCNanoVGFrame frame , Artboard artboard , int left , int bottom , int right , int top , int color) {
+
+		float worldLeft = artboard.artboardXToWorldX(left) - 1 , worldBottom = artboard.artboardYToWorldY(bottom) - 1;
+		frame
+			.newPath()
+			.rectangle(worldLeft , worldBottom , right - left + 2 , top - bottom + 2)
+			.strokeColor(color)
+			.stroke()
+			.closePath();
+
 	}
 	
 	/**
@@ -2062,27 +3463,20 @@ public class Editor implements SCShutDown {
 		
 		Objects.requireNonNull(frame);
 		
-		if(activeShape instanceof Rectangle asRectangle) {
+		Shape shape = activeShape;
+		Artboard current = currentArtboard();
+		if(shape == null || current == null) return;
 
-			float leftX = asRectangle.leftX();
-			float bottomY = asRectangle.bottomY();
-			
-			activeShapeBounder.set(leftX - 1, bottomY - 1, asRectangle.textureWidth + 2, asRectangle.textureHeight + 2);			
-			activeShapeBounder.castToInts();
-			activeShapeBounder.render(frame);
-			
-		} else if (activeShape instanceof Ellipse asEllipse) {
-			
-			int xRadius = asEllipse.xRadius();
-			int yRadius = asEllipse.yRadius();
-			float leftX = asEllipse.leftX() + xRadius;
-			float bottomY = asEllipse.bottomY() + yRadius;
-			
-			activeShapeBounder.set(leftX - 1, bottomY , (xRadius << 1) + 3, (yRadius << 1) + 2);		
-			activeShapeBounder.castToInts();
-			activeShapeBounder.render(frame);
+		//one pixel outside the shape's box
+		activeShapeBounder.set(
+			current.artboardXToWorldX(shape.leftX()) - 1 ,
+			current.artboardYToWorldY(shape.bottomY()) - 1 ,
+			shape.shapeWidth() + 2 ,
+			shape.shapeHeight() + 2
+		);
 
-		}
+		activeShapeBounder.castToInts();
+		activeShapeBounder.render(frame);
 		
 	}
 	
@@ -2100,24 +3494,13 @@ public class Editor implements SCShutDown {
 		Artboard current = currentArtboard();
 		if(current == null) return;
 
-		List<LineMod> lineMods = activeLine.lineMods();
-		if(lineMods.size() < 1) return;
-		
-		int minX = Integer.MAX_VALUE , minY = Integer.MAX_VALUE , maxX = Integer.MIN_VALUE , maxY = Integer.MIN_VALUE;
-		
-		for(LineMod mod : lineMods) {
-			
-			if(mod.textureX() + mod.width() > maxX) maxX = mod.textureX() + mod.width();
-			if(mod.textureY() + mod.height() > maxY) maxY = mod.textureY() + mod.height();
-			if(mod.textureX() < minX) minX = mod.textureX(); 
-			if(mod.textureY() < minY) minY = mod.textureY();
-			
-		}
-	
-		minX = (int) current.artboardXToWorldX(minX);
-		minY = (int) current.artboardYToWorldY(minY);
-		maxX = (int) current.artboardXToWorldX(maxX);
-		maxY = (int) current.artboardYToWorldY(maxY);
+		LivePixels pixels = activeLine.pixels();
+		if(pixels.isEmpty()) return;
+
+		int minX = (int) current.artboardXToWorldX(pixels.minX());
+		int minY = (int) current.artboardYToWorldY(pixels.minY());
+		int maxX = (int) current.artboardXToWorldX(pixels.maxX() + 1);
+		int maxY = (int) current.artboardYToWorldY(pixels.maxY() + 1);
 		
 		activeLineBounder.set(minX - 1, minY - 1, maxX - minX + 2, maxY - minY + 2);
 		activeLineBounder.render(frame);
@@ -2126,17 +3509,28 @@ public class Editor implements SCShutDown {
 	
 	@Override public void shutDown() {
 
-		paletteUI.shutDown();
-		animationPanel.shutDown();
+		//a headless editor, made for the command line mode, has no panels
+		if(animationPanel != null) {
+
+			animationPanel.shutDown();
+			tileSetPanel.shutDown();
+			levelTiles.shutDown();
+			leftSidePanel.shutDown();
+			rightSidePanel.shutDown();
+
+		}
+
 		undos.shutDown(engine.renderer());
 		redos.shutDown(engine.renderer());
-		
+		//after the stacks, since script events shut down there may call into their scripts
+		jython.shutDown();
+
 	}
 
 	@Override public boolean isFreed() {
 
-		return animationPanel.isFreed();
-		
+		return animationPanel != null ? animationPanel.isFreed() : jython.isFreed();
+
 	}
 	
 }

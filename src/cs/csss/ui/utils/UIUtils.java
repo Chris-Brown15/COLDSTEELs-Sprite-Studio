@@ -5,6 +5,9 @@ import static org.lwjgl.nuklear.Nuklear.NK_SYMBOL_TRIANGLE_DOWN;
 import static org.lwjgl.nuklear.Nuklear.NK_SYMBOL_TRIANGLE_RIGHT;
 import static org.lwjgl.nuklear.Nuklear.nk_widget_bounds;
 import static org.lwjgl.nuklear.Nuklear.nk_input_is_mouse_hovering_rect;
+import static org.lwjgl.nuklear.Nuklear.nk_layout_row_dynamic;
+import static org.lwjgl.nuklear.Nuklear.nk_propertyf;
+import static org.lwjgl.nuklear.Nuklear.nk_slider_float;
 import static org.lwjgl.system.MemoryUtil.NULL;
 
 import java.nio.ByteBuffer;
@@ -20,6 +23,12 @@ import sc.core.ui.SCElements.SCUI.SCLayout.SCElement;
  * Utilities for UI elements.
  */
 public final class UIUtils {
+
+	/**
+	 * Most milliseconds between two clicks for them to be a double click. STEEL never sends Nuklear's double click button, so panels detect
+	 * double clicks themselves.
+	 */
+	public static final int DOUBLE_CLICK_MILLIS = 400;
 
 	private static NkTextWidthCallbackI fontWidthGetter;
 	
@@ -134,7 +143,32 @@ public final class UIUtils {
 		element.toolTip.new SCDynamicRow(20).new SCText(tooltip);
 		
 	}
-		
+	
+	//range of the slider under frame length inputs; larger values can still be typed into the number field
+	private static final float SLIDER_MAX_MILLIS = 1000f;
+
+	/**
+	 * Lays out a number field and a slider below it, each on its own row, for a frame length in milliseconds. Nuklear's number field only
+	 * drags when its label is dragged, not its number, so the slider gives an obvious way to drag the value.
+	 * 
+	 * @param context the Nuklear context
+	 * @param name name of the number field, which starts with {@code #} to hide it from the label's ID
+	 * @param millis current value
+	 * @return The new value.
+	 */
+	public static float timeInput(NkContext context , String name , float millis) {
+
+		nk_layout_row_dynamic(context , 30 , 1);
+		millis = nk_propertyf(context , name , 0 , millis , 999999f , 1f , 1f);
+
+		nk_layout_row_dynamic(context , 20 , 1);
+		float[] slider = {Math.min(millis , SLIDER_MAX_MILLIS)};
+		if(nk_slider_float(context , 0 , slider , SLIDER_MAX_MILLIS , 1f)) millis = slider[0];
+
+		return millis;
+
+	}
+
 	private UIUtils() {}
 
 }

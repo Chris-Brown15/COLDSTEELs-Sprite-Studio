@@ -3,12 +3,20 @@ package cs.csss.project;
 import static org.lwjgl.system.MemoryUtil.memAlloc;
 import static org.lwjgl.system.MemoryUtil.memFree;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,14 +27,18 @@ import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.LiveObject;
+import cs.csss.editor.line.Line;
 import cs.csss.editor.line.LinearLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.editor.shape.Ellipse;
 import cs.csss.editor.shape.Rectangle;
 import cs.csss.editor.shape.Shape;
-import cs.csss.engine.Control;
 import cs.csss.engine.Engine;
 import cs.csss.engine.Logging;
+import cs.csss.engine.LookupPixel;
+import cs.csss.engine.TextRasterizer;
+import cs.csss.engine.TextSettings;
 import cs.csss.project.io.CTSP2File;
 import cs.csss.project.io.CTSP2File.ArtboardShapesAndLinesChunk;
 import cs.csss.project.io.CTSP2File.BezierChunk;
@@ -35,22 +47,29 @@ import cs.csss.project.io.CTSP2File.LineChunk;
 import cs.csss.project.io.CTSP2File.LinearChunk;
 import cs.csss.project.io.CTSP2File.RectangleChunk;
 import cs.csss.project.io.CTSP2File.ShapeChunk;
+import cs.csss.project.io.CTSP2File.TextNoteChunk;
+import cs.csss.project.io.CTSP3File;
+import cs.csss.project.io.CTSP3File.ObjectCellsChunk;
+import cs.csss.project.io.CTSP3File.SubregionChunk;
+import cs.csss.project.io.CTSP3File.VariantChunk;
 import cs.csss.project.io.CTSPFile;
 import cs.csss.project.io.CTSPFile.AnimationChunk;
 import cs.csss.project.io.CTSPFile.AnimationFrameChunk;
 import cs.csss.project.io.CTSPFile.ArtboardChunk;
-import cs.csss.project.io.CTSPFile.NonVisualLayerChunk;
-import cs.csss.project.io.CTSPFile.NonVisualLayerDataChunk;
 import cs.csss.project.io.CTSPFile.PaletteChunk;
 import cs.csss.project.io.CTSPFile.VisualLayerDataChunk;
 import cs.csss.project.io.ProjectSizeAndPositions;
+import cs.csss.project.nvq.NVQProjectLoader;
+import cs.csss.project.nvq.NonVisualSchema;
+import cs.csss.project.nvq.TagTypeDefinition;
 import cs.csss.utils.CollisionUtils;
 import cs.csss.utils.FloatReference;
 import sc.core.SCDebugging;
 import sc.core.SCShutDown;
-import sc.core.graphics.nanovg.SCNanoVGFrame;
-import sc.core.graphics.nanovg.SCNanoVGTypeface;
+import sc.core.graphics.SCOrthographicCamera;
 import sc.core.utils.SCIntReferencer;
+import net.ss.tiles.LoadedTileSet;
+import net.ss.tiles.map.TileLayer;
 
 /**
  * Contains all data about the currently in-use project. 
@@ -84,6 +103,17 @@ public class CSSSProject implements SCShutDown {
 		SCDebugging.say("Texture shader initialization started.");
 		theTextureShader.initialize();
 		SCDebugging.say("Texture shader initialized.");
+
+	}
+
+	/**
+	 * Shuts down the shaders {@link #initializeArtboardShaders()} initialized, deleting their programs and freeing the native memory each
+	 * keeps for uploading uniforms. Call once, as the program exits, while the render context still exists.
+	 */
+	@RenderThreadOnly public static void shutDownArtboardShaders() {
+
+		thePaletteShader.shutDown();
+		theTextureShader.shutDown();
 
 	}
 	
@@ -139,22 +169,45 @@ public class CSSSProject implements SCShutDown {
 	
 	private int channelsPerPixel = -1;
 	
-	private boolean freemoveMode = false , freemoveCheckCollisions = true , freemoveText = false;
+	private boolean freemoveMode = false , freemoveCheckCollisions = true;
 	
 	private ArtboardPalette visualPalette;
-	private ArrayList<ArtboardPalette> nonVisualPalettes = new ArrayList<>(NonVisualLayerPrototype.MAX_SIZE_BYTES);
+	//the visual palette and its variants, and whether the palette editor is open, drawing on the shown palette instead of artboards
+	private PaletteSet paletteSet;
+	private volatile boolean paletteEditing = false;
+	//world units between the palette editor's canvas and the artboards to its right
+	private static final int PALETTE_CANVAS_GAP = 32;
 
 	private ArtboardCopier copier = new ArtboardCopier();
 	
 	private final List<Artboard> allArtboards = new ArrayList<>() , looseArtboards = new ArrayList<>();
+	
+	//loose artboards the user chose to put after the top row, by identity
+	private final Set<Animation> appendedAnimations = Collections.newSetFromMap(new IdentityHashMap<>());
+	private final Set<Artboard> appendedToTopRow = Collections.newSetFromMap(new IdentityHashMap<>());
+	//increases whenever an artboard is added to or removed from allArtboards, so UIs can tell when to refresh lists of them
+	private volatile int artboardListVersion = 0;
 	private final List<Animation> animations = new ArrayList<>();
 	private final List<VisualLayerPrototype> visualLayerPrototypes = new ArrayList<>();
-	private final List<NonVisualLayerPrototype> nonVisualLayerPrototypes = new ArrayList<>();
-	private final List<VectorText> vectorTextBoxes = new ArrayList<>();
+	//enumerations, layer types and tag types of the nonvisual data
+	private final NonVisualSchema nonVisualSchema = new NonVisualSchema();
+	//deleted layer types, whose palettes old events may still read, so they're only freed when the project is
+	private final List<NonVisualLayerPrototype> deletedLayerTypes = new ArrayList<>();
+	//while loading a file from before NVQ, how many palette cells of dropped nonvisual shapes and lines each artboard had, per kind
+	private final Map<Artboard , int[]> droppedObjectCells = new HashMap<>();
+	//why part of the file this project was loaded from couldn't be loaded, or null
+	private String loadProblem;
+	//changed on the render thread and read by the UI, so iterating never sees a change part way through
+	private final List<TextNote> textNotes = new CopyOnWriteArrayList<>();
+	
+	private final List<TileSet> tilesets = new ArrayList<>();
+	private volatile TileSet currentTileSet = null;
+	private final TileLibrary tileLibrary = new TileLibrary();
+	//reused by removeTilePlacement
+	private final ArrayList<TilePlacement> liftedPlacements = new ArrayList<>();
 	
 	private Artboard currentArtboard;
 	private Animation currentAnimation;
-	private VectorText currentText;	
 	
 	/**
 	 * Creates a project.
@@ -189,12 +242,6 @@ public class CSSSProject implements SCShutDown {
 		
 		visualPalette = new ArtboardPalette(channelsPerPixel , paletteWidth , paletteHeight);
 
-		for(int i = 1 ; i <= NonVisualLayerPrototype.MAX_SIZE_BYTES ; i++) { 
-			
-			nonVisualPalettes.add(new ArtboardPalette(i , paletteWidth , paletteHeight));
-			
-		}
-		
 	 	addVisualLayerPrototype(new VisualLayerPrototype("Default Layer"));
 			
 	}
@@ -228,15 +275,11 @@ public class CSSSProject implements SCShutDown {
  		
  		//layers
  		for(String x : ctsp.visualLayerNames()) addVisualLayerPrototype(new VisualLayerPrototype(x));
- 		for(NonVisualLayerChunk x : ctsp.nonVisualLayerChunks()) {
- 			
- 			addNonVisualLayerPrototype(new NonVisualLayerPrototype(x.size() , x.name()));
- 			
- 		}
- 		
+ 		//nonvisual layers of files before NVQ, and their four palettes, aren't loaded; newer files hold their nonvisual data elsewhere
+
  		//palettes
  		visualPalette = loadPalette(ctsp.paletteChunks()[0]);
- 		for(int i = 1 ; i < 5 ; i ++) nonVisualPalettes.add(loadPalette(ctsp.paletteChunks()[i]));
+ 		paletteSet = new PaletteSet(visualPalette);
  		
  		Logging.sysDebugln("Constructed Palettes");
  		
@@ -246,7 +289,7 @@ public class CSSSProject implements SCShutDown {
  		Logging.sysDebugln("Constructed Artboards");
  		
  		//animations
- 		for(AnimationChunk x : ctsp.animationChunks()) loadAnimation(x);
+ 		for(AnimationChunk x : ctsp.animationChunks()) loadAnimation(x , ctsp.zeroTimeFramesAreOff());
  		
  		arrangeArtboards();
 // 		arrangeArtboards();
@@ -272,11 +315,148 @@ public class CSSSProject implements SCShutDown {
  			
  		}
  		
- 		forEachNonShallowCopiedArtboard(Artboard::showAllLines);
+ 		forEachNonShallowCopiedArtboard(Artboard::showAllObjects);
+
+ 		for(TextNoteChunk x : ctsp2.textNoteChunks()) loadTextNote(x);
  		
  		Logging.sysDebugln("Done."); 		
  		
  	}
+
+ 	/**
+	 * Creates a new project by loading from the given {@link CTSP3File}, which adds the layout of the palettes to a CTSP2 file.
+	 *
+	 * @param engine the engine
+	 * @param ctsp3 a loaded CTSP3 file
+	 */
+	@RenderThreadOnly public CSSSProject(Engine engine , CTSP3File ctsp3) {
+
+		this(engine , (CTSP2File) ctsp3);
+
+		//objects were drawn before the palette's layout was known, so they come out and are drawn again once it is
+		forEachNonShallowCopiedArtboard(Artboard::withdrawAllObjects);
+
+		visualPalette.keepOnlyOccupied(BitSet.valueOf(ctsp3.primaryOccupied()));
+		paletteSet.rename(paletteSet.primary() , ctsp3.primaryName());
+		for(SubregionChunk x : ctsp3.subregions()) {
+
+			paletteSet.addSubregion(paletteSet.subregions().size() , new Subregion(x.name() , x.leftX() , x.bottomY() , x.width() , x.height()));
+
+		}
+
+		paletteSet.primary().canvas().rebuild();
+
+		int channels = visualPalette.channelsPerPixel();
+		for(VariantChunk x : ctsp3.variants()) {
+
+			PaletteSet.Entry entry = paletteSet.emptyPalette(x.name());
+			ArtboardPalette palette = entry.palette();
+			BitSet occupied = BitSet.valueOf(x.occupied());
+			byte[] cells = x.cells() , channelValues = new byte[4];
+			for(int slot = occupied.nextSetBit(2) ; slot >= 0 && (slot + 1) * channels <= cells.length ; slot = occupied.nextSetBit(slot + 1)) {
+
+				System.arraycopy(cells , slot * channels , channelValues , 0 , channels);
+				palette.putCell(slot % palette.width() , slot / palette.width() , palette.new PalettePixel(channelValues));
+
+			}
+
+			palette.uploadRegion(0 , 0 , palette.width() , palette.height());
+			entry.canvas().rebuild();
+			paletteSet.add(paletteSet.entries().size() , entry);
+
+		}
+
+		if(ctsp3.shownIndex() >= 0 && ctsp3.shownIndex() < paletteSet.entries().size()) paletteSet.show(ctsp3.shownIndex());
+
+		for(ObjectCellsChunk x : ctsp3.objectCells()) {
+
+			Artboard artboard;
+			try {
+
+				artboard = getArtboard(x.artboardName());
+
+			} catch(IllegalArgumentException e) {
+
+				continue;
+
+			}
+
+			short[] cells = x.cells();
+			int[] next = {0};
+			Consumer<LiveObject> assign = object -> {
+
+				if(object instanceof Line asLine) asLine.cell(unpackCell(cells , next[0]++));
+				else if(object instanceof Shape asShape) {
+
+					asShape.borderCell(unpackCell(cells , next[0]++));
+					asShape.fillCell(unpackCell(cells , next[0]++));
+
+				}
+
+			};
+
+			//the file's order (see CTSP3File.forEachObjectInSaveOrder) puts each kind's nonvisual objects after its visual ones
+			int[] dropped = droppedObjectCells.getOrDefault(artboard , new int[4]);
+			for(Iterator<VisualLayer> layers = artboard.visualLayers() ; layers.hasNext() ; ) layers.next().ellipsesIterator().forEachRemaining(assign);
+			next[0] += dropped[0];
+			for(Iterator<VisualLayer> layers = artboard.visualLayers() ; layers.hasNext() ; ) layers.next().rectanglesIterator().forEachRemaining(assign);
+			next[0] += dropped[1];
+			for(Iterator<VisualLayer> layers = artboard.visualLayers() ; layers.hasNext() ; ) layers.next().linearLinesIterator().forEachRemaining(assign);
+			next[0] += dropped[2];
+			for(Iterator<VisualLayer> layers = artboard.visualLayers() ; layers.hasNext() ; ) layers.next().pointLinesIterator().forEachRemaining(assign);
+
+		}
+
+		droppedObjectCells.clear();
+
+		boolean appendedAny = false;
+		for(String x : ctsp3.appendedToTopRow()) try {
+
+			setAppendedToTopRow(getArtboard(x) , true);
+			appendedAny = true;
+
+		} catch(IllegalArgumentException e) {}
+
+		for(String x : ctsp3.appendedAnimationsToTopRow()) for(Animation animation : animations) if(animation.name().equals(x)) {
+
+			setAppendedToTopRow(animation , true);
+			appendedAny = true;
+
+		}
+
+		if(appendedAny) arrangeArtboards();
+
+		if(ctsp3.nvqDocument() != null) try {
+
+			NVQProjectLoader.load(this , ctsp3.nvqDocument() , ctsp3.nvqEditorData());
+
+		} catch(IOException | RuntimeException e) {
+
+			//the rest of the project is still usable, so it opens without the nonvisual data rather than not at all
+			e.printStackTrace();
+			loadProblem = "The nonvisual data of " + name() + " couldn't be read, so the project opened without it: " + e.getMessage();
+
+		}
+
+		forEachNonShallowCopiedArtboard(artboard -> {
+
+			artboard.forAllLayers(layer -> layer.forEachObject(LiveObject::forget));
+			artboard.showAllObjects();
+
+		});
+
+		loadTileData(ctsp3);
+
+	}
+
+	//the cell at index of cells, or null if there is none or it is -1
+	private static LookupPixel unpackCell(short[] cells , int index) {
+
+		if(index >= cells.length || cells[index] < 0) return null;
+		int packed = cells[index];
+		return new IndexPixel(packed % 256 , packed / 256);
+
+	}
 
  	/**
  	 * Initializes this project.
@@ -284,8 +464,8 @@ public class CSSSProject implements SCShutDown {
 	@RenderThreadOnly public void initialize() {
 		
 		visualPalette.initialize();
-		for(ArtboardPalette x : nonVisualPalettes) x.initialize();
-			
+		paletteSet = new PaletteSet(visualPalette);
+
 	}
 	
 	/**
@@ -307,6 +487,8 @@ public class CSSSProject implements SCShutDown {
 				if(!removeThis.hiding() && artboard.isActiveLayerVisual()) removeThis.hide(artboard);
 
 				artboard.removeLayer(removeThis);
+				//deleting a layer can't be undone, so its shapes are freed now; Shape.shutDown ignores repeat calls from old events
+				removeThis.shutDown();
 
 			});
 
@@ -325,8 +507,57 @@ public class CSSSProject implements SCShutDown {
 	}
 	
 	/**
+	 * Adds a layer type to the project, and a layer of it to every artboard. {@link NonVisualSchema#layerTypeProblem} must have accepted
+	 * the layer type.
+	 *
+	 * @param layerType a new layer type
+	 */
+	@RenderThreadOnly public void addLayerType(NonVisualLayerPrototype layerType) {
+
+		layerType.initialize();
+		nonVisualSchema.addLayerType(layerType);
+		//shallow copies share their source's layers
+		forEachNonShallowCopiedArtboard(artboard -> artboard.addNonVisualLayer(new NonVisualLayer(artboard , layerType)));
+
+	}
+
+	/**
+	 * Deletes a tag type, and every tag of it on every artboard.
+	 *
+	 * @param tagType a tag type of this project
+	 */
+	public void deleteTagType(TagTypeDefinition tagType) {
+
+		forEachNonShallowCopiedArtboard(artboard -> artboard.frameData().removeTagsOf(tagType));
+		nonVisualSchema.removeTagType(tagType);
+
+	}
+
+	/**
+	 * Returns why part of the file this project was loaded from couldn't be loaded, such as nonvisual data that failed to read.
+	 *
+	 * @return A message for the user, or {@code null} if everything loaded.
+	 */
+	public String loadProblem() {
+
+		return loadProblem;
+
+	}
+
+	/**
+	 * Returns the enumerations, layer types and tag types of this project's nonvisual data.
+	 *
+	 * @return The nonvisual schema.
+	 */
+	public NonVisualSchema nonVisualSchema() {
+
+		return nonVisualSchema;
+
+	}
+
+	/**
 	 * Deletes a nonvisual layer from all artboards in the project, using the given prototype to as the identifier for which layer to remove.
-	 * 
+	 *
 	 * @param layer a prototype to identify which layers to remove
 	 */
 	@RenderThreadOnly public void deleteNonVisualLayer(NonVisualLayerPrototype layer) {
@@ -339,6 +570,8 @@ public class CSSSProject implements SCShutDown {
 				
 				NonVisualLayer removed = artboard.getNonVisualLayer(layer);
 				artboard.removeLayer(removed);
+				//see deleteVisualLayer
+				removed.shutDown();
 
 			});
 
@@ -354,7 +587,8 @@ public class CSSSProject implements SCShutDown {
 
 			});
 			
-			Engine.THE_TEMPORAL.onTrue(() -> true, () -> nonVisualLayerPrototypes.remove(layer));
+			Engine.THE_TEMPORAL.onTrue(() -> true, () -> nonVisualSchema.removeLayerType(layer));
+			deletedLayerTypes.add(layer);
 			
 		}
 		
@@ -436,6 +670,7 @@ public class CSSSProject implements SCShutDown {
 			
 			currentAnimation.appendArtboard(shallowCopy);
 			allArtboards.add(shallowCopy);
+			artboardListVersion++;
 			
 		}		
 
@@ -473,6 +708,7 @@ public class CSSSProject implements SCShutDown {
 			
 			animation.appendArtboard(shallowCopy);
 			allArtboards.add(shallowCopy);
+			artboardListVersion++;
 			
 		}		
 		
@@ -531,7 +767,20 @@ public class CSSSProject implements SCShutDown {
 	 */
 	@RenderThreadOnly public void removeArtboardFromCurrentAnimation(int frameIndex) {
 
-		Optional<Artboard> removed = removeArtboardFromAnimation(currentAnimation , frameIndex);		
+		removeFrameFromAnimation(currentAnimation , frameIndex);
+		
+	}
+	
+	/**
+	 * Removes the animation frame at the given index from {@code animation}. The artboard becomes loose again, unless it was a shallow copy, which is
+	 * deleted, or a source of shallow copies in another animation, in which case it takes the place of one of them.
+	 * 
+	 * @param animation an animation of this project
+	 * @param frameIndex index of a frame of {@code animation}
+	 */
+	@RenderThreadOnly public void removeFrameFromAnimation(Animation animation , int frameIndex) {
+
+		Optional<Artboard> removed = removeArtboardFromAnimation(animation , frameIndex);		
 		if(removed.isPresent()) looseArtboards.add(removed.get());		
 		arrangeArtboards();
 		
@@ -541,34 +790,63 @@ public class CSSSProject implements SCShutDown {
 	 * Deletes the current animation from the application. No artboards are deleted, only the animation object itself.
 	 */
 	@RenderThreadOnly public void deleteAnimation() {
-		
-		Optional<Artboard> results;
-		
-		while(currentAnimation.numberFrames() > 0) { 
-			
-			results = removeArtboardFromAnimation(currentAnimation , 0);
-			if(results.isPresent()) looseArtboards.add(results.get());
-			
-		}
-		
-		animations.remove(currentAnimation);
-		currentAnimation = null;
-		
-		arrangeArtboards();
-		
+
+		removeAnimation(currentAnimation);
+
 	}
-	
+
 	/**
-	 * Draws all vector text boxes in this project
-	 *  
-	 * @param frame NanoVG Frame for the current application frame
+	 * Returns whether {@code animation} could be renamed to {@code name}: the name must not be blank and no other animation may use it.
+	 *
+	 * @param animation an animation of this project
+	 * @param name a possible new name
+	 * @return Whether {@code name} is usable for {@code animation}.
 	 */
-	@RenderThreadOnly public void renderAllVectorTextBoxes(SCNanoVGFrame frame) {
-		
-		vectorTextBoxes.forEach(textBox -> textBox.renderBoxAndText(frame));
-		
+	public boolean canRenameAnimation(Animation animation , String name) {
+
+		if(name.isBlank()) return false;
+
+		for(Animation x : animations) if(x != animation && x.name().equals(name)) return false;
+		return true;
+
 	}
-	
+
+	/**
+	 * Renames {@code animation}.
+	 *
+	 * @param animation an animation of this project
+	 * @param name the new name
+	 */
+	public void renameAnimation(Animation animation , String name) {
+
+		animation.setName(name);
+
+	}
+
+	/**
+	 * Removes {@code animation} from this project. No artboards are deleted; artboards in the animation become loose again, and shallow
+	 * copies in it are deleted.
+	 *
+	 * @param animation an animation of this project
+	 */
+	@RenderThreadOnly public void removeAnimation(Animation animation) {
+
+		Optional<Artboard> results;
+
+		while(animation.numberFrames() > 0) {
+
+			results = removeArtboardFromAnimation(animation , 0);
+			if(results.isPresent()) looseArtboards.add(results.get());
+
+		}
+
+		animations.remove(animation);
+		setAppendedToTopRow(animation , false);
+		if(currentAnimation == animation) currentAnimation = null;
+
+		arrangeArtboards();
+
+	}
 	
 	/**
 	 * Renders all artboards with the given shader.
@@ -576,116 +854,294 @@ public class CSSSProject implements SCShutDown {
 	 * @param shader a shader to use for rendering
 	 */
 	@RenderThreadOnly public void renderAllArtboards(CSSSShader shader) {
-		
-		forEachArtboard(artboard -> {
 
-			if(artboard.isActiveLayerVisual()) visualPalette.activate();
-			else nonVisualPalettes.get(artboard.activeLayerChannelsPerPixel() - 1).activate();
-			
-			shader.updateTextures(artboard.activeLayer().palette , artboard.indexTexture());
-			shader.activate();			
-			artboard.draw(engine.camera());
-			
-		});
-		
+		renderAllArtboards(shader , true);
+
 	}
-	
+
 	/**
-	 * Draws both all artboards and all vector text boxes. 
-	 * 
-	 * @param shader a shader for the artboards
-	 * @param frame the nano VG frame for the current program frame
+	 * Renders all artboards for an exported image: their pixels only, without shapes that have not been rasterized, which are editing aids
+	 * and not part of the art.
+	 *
+	 * @param shader a shader to use for rendering
 	 */
-	@RenderThreadOnly public void renderEverything(CSSSShader shader , SCNanoVGFrame frame) {
-		
-		renderAllArtboards(shader);
-		renderAllVectorTextBoxes(frame);
-		
+	@RenderThreadOnly public void renderAllArtboardsForExport(CSSSShader shader) {
+
+		renderAllArtboards(shader , false);
+
 	}
-	
+
+	@RenderThreadOnly private void renderAllArtboards(CSSSShader shader , boolean drawShapes) {
+
+		forEachArtboard(artboard -> renderArtboard(shader , artboard , drawShapes ? engine.camera() : null));
+		//the palette editor shows the palette being edited beside the artboards, which are only copied from there
+		if(paletteEditing && drawShapes) renderArtboard(shader , paletteSet.shown().canvas() , null);
+
+	}
+
+	@RenderThreadOnly private void renderArtboard(CSSSShader shader , Artboard artboard , SCOrthographicCamera camera) {
+
+		//visual layers are drawn with whichever of the project's palettes is shown, and an active nonvisual layer's values over them
+		artboard.drawWithUnderlay(shader , camera);
+
+	}
+
 	/**
-	 * Arranges loose artboards. The first loose artboard will be at (0 , 0) with subsequent ones extending rightward from it.
+	 * Returns the visual palette and its variants.
+	 *
+	 * @return The palette set of this project.
 	 */
-	private int arrangeLooseArtboardsNew() {
+	public PaletteSet paletteSet() {
 
-		if(looseArtboards.size() == 0) return 0;
-		
-		Future<Integer> event = engine.renderer().make(() -> {
+		return paletteSet;
 
-			Artboard previous = looseArtboards.get(0);
-			int greatestHeight = previous.height(); 
-			previous.moveTo(0 , 0);
-			
-			for(int i = 1 ; i < looseArtboards.size() ; i++) {
-						
-				Artboard current = looseArtboards.get(i);
-				previous = looseArtboards.get(i - 1);
-								
-				float lastRightX = previous.rightX();
-				int translationX = (int) Math.ceil(lastRightX) + current.width();
-				current.moveTo(translationX, 0);
-				if(greatestHeight < current.height()) greatestHeight = current.height();				
-				
+	}
+
+	/**
+	 * Returns whether the palette editor is open, in which case the shown palette's {@link PaletteArtboard} is the current artboard and is
+	 * drawn beside the artboards.
+	 *
+	 * @return Whether the palette is being edited.
+	 */
+	public boolean paletteEditing() {
+
+		return paletteEditing;
+
+	}
+
+	/**
+	 * Opens or closes the palette editor. Closing it recomputes colors blended from the palette if it was edited, once, rather than after
+	 * every stroke.
+	 *
+	 * @param editing whether the palette editor is open
+	 */
+	@RenderThreadOnly public void paletteEditing(boolean editing) {
+
+		if(editing == paletteEditing) return;
+		if(editing) placePaletteCanvases();
+		paletteEditing = editing;
+		if(!editing && paletteSet.takeEdited()) refreshArtboardsAfterPaletteEdit(visualPalette);
+
+	}
+
+	/**
+	 * Moves the canvas of every palette to the left of all artboards, its top level with the highest artboard's top, so the palette editor
+	 * shows it beside them without overlapping. With no artboards it is centered on the origin.
+	 */
+	@RenderThreadOnly public void placePaletteCanvases() {
+
+		float left = Float.POSITIVE_INFINITY , top = Float.NEGATIVE_INFINITY;
+		synchronized(allArtboards) {
+
+			for(Artboard x : allArtboards) {
+
+				left = Math.min(left , x.leftX());
+				top = Math.max(top , x.topY());
+
 			}
-					
-			return greatestHeight;
-			
-		});
-		
-		int result = -1;
-		try {
-		
-			result = event.get();
-		
-		} catch (InterruptedException | ExecutionException e) {
 
-			//cannot happen.
-			
 		}
-		
-		return result;
-	  
+
+		for(PaletteSet.Entry x : paletteSet.entries()) {
+
+			PaletteArtboard canvas = x.canvas();
+			if(left == Float.POSITIVE_INFINITY) canvas.moveTo(0 , 0);
+			else canvas.translate((int) (left - PALETTE_CANVAS_GAP - canvas.width() - canvas.leftX()) , (int) (top - canvas.topY()));
+
+		}
+
+	}
+
+	/**
+	 * Invokes {@code callback} for every artboard in the scene: all artboards, as {@link #forEachArtboard(Consumer)} does, and then the
+	 * shown palette's canvas while the palette editor is open.
+	 *
+	 * @param callback consumer of an artboard
+	 */
+	public void forEachArtboardInScene(Consumer<Artboard> callback) {
+
+		forEachArtboard(callback);
+		if(paletteEditing) callback.accept(paletteSet.shown().canvas());
+
 	}
 	
 	/**
-	 * Arranges all artboards in the applicaton. Artboards are arranged so that animations who take up the most horizontal space are placed
-	 * higher, with descending horizontal space animations right below them. At the bottom are the loose artboards.
+	 * Draws every text note that is not hidden, over the artboards.
+	 *
+	 * @param projection projection matrix of the camera
+	 * @param view view matrix of the camera
+	 */
+	@RenderThreadOnly public void renderTextNotes(Matrix4f projection , Matrix4f view) {
+
+		for(TextNote x : textNotes) x.render(projection , view);
+
+	}
+
+	/**
+	 * Adds a text note to this project.
+	 *
+	 * @param note a note
+	 */
+	@RenderThreadOnly public void addTextNote(TextNote note) {
+
+		Objects.requireNonNull(note);
+		if(!textNotes.contains(note)) textNotes.add(note);
+
+	}
+
+	/**
+	 * Removes a text note from this project without freeing it.
+	 *
+	 * @param note a note of this project
+	 */
+	@RenderThreadOnly public void removeTextNote(TextNote note) {
+
+		textNotes.remove(note);
+
+	}
+
+	/**
+	 * Returns the text notes of this project, in the order they were added.
+	 *
+	 * @return Unmodifiable view of the text notes.
+	 */
+	public List<TextNote> textNotes() {
+
+		return Collections.unmodifiableList(textNotes);
+
+	}
+
+	/**
+	 * Returns whether {@code note} is a text note of this project.
+	 *
+	 * @param note a note
+	 * @return {@code true} if {@code note} is in this project.
+	 */
+	public boolean hasTextNote(TextNote note) {
+
+		return textNotes.contains(note);
+
+	}
+	
+	/**
+	 * Arranges all artboards in the applicaton, with {@link ArtboardLayout}. The longest row is at the top and bounds the others, which hold as many 
+	 * animations as fit side by side, with loose artboards where there is room left. The frames of an animation touch each other.
 	 */
 	@RenderThreadOnly public void arrangeArtboards() {
 		
 	 	engine.renderer().post(() -> {
 
-	 		final int rowGap = 25;
-
-	 		//loose artboards are centered on y = 0, so the tallest one extends half its height above it
-	 		int looseHeight = arrangeLooseArtboardsNew();
-
-	 		//the bottom y of the next animation row. SCIntReferencer(int) in the STEEL Core jar ignores its argument, so it is set separately
-	 		SCIntReferencer rowBottom = new SCIntReferencer();
-	 		rowBottom.set((looseHeight + 1) / 2 + rowGap);
-
-	 		animations.sort((animation1 , animation2) -> animation1.getTotalWidth() - animation2.getTotalWidth());
-	 		animations.stream().filter(animation -> !animation.isEmpty()).forEach(x -> {
-
-		 		Iterator<Artboard> iter = x.frames.stream().map(frame -> frame.board).iterator();
-		 		Artboard previous = iter.next() , current;
-
-		 		int rowMidY = rowBottom.get() + x.frameHeight() / 2;
-
-		 		previous.moveTo(0, rowMidY);
-
-		 		for( ; iter.hasNext() ; previous = current) {
-
-		 			current = iter.next();
-		 			current.moveTo((int)previous.rightX() + (current.width() / 2), rowMidY);
-
-		 		}
-
-		 		rowBottom.mutate(bottom -> bottom + x.frameHeight() + rowGap);
-
-	 		});
+	 		List<Animation> placedAnimations = new ArrayList<>();
+	 		List<Artboard> placedLoose;
+	 		synchronized(looseArtboards) {
+	 			
+	 			placedLoose = new ArrayList<>(looseArtboards);
+	 			
+	 		}
+	 		
+	 		List<ArtboardLayout.Item> items = new ArrayList<>();
+	 		for(Animation x : animations) {
+	 			
+	 			placedAnimations.add(x);
+	 			items.add(new ArtboardLayout.Item(x.getTotalWidth() , x.getMaxFrameHeight() , true , appendedAnimations.contains(x)));
+	 			
+	 		}
+	 		
+	 		for(Artboard x : placedLoose) items.add(new ArtboardLayout.Item(x.width() , x.height() , false , appendedToTopRow.contains(x)));
+	 		
+	 		ArtboardLayout.Result result = ArtboardLayout.arrange(items , ArtboardLayout.settings());
+	 		
+	 		for(int i = 0 ; i < placedAnimations.size() ; i++) {
+	 			
+	 			Animation animation = placedAnimations.get(i);
+	 			int left = result.left()[i] , top = result.top()[i];
+	 			
+	 			//frames side by side with no gap, aligned to the top of the row. moveTo takes the midpoint, which artboards compute with integer halves of their size
+	 			for(AnimationFrame frame : animation.frames) {
+	 				
+	 				Artboard board = frame.board;
+	 				board.moveTo(left + board.width() / 2 , top - board.height() + board.height() / 2);
+	 				left += board.width();
+	 				
+	 			}
+	 			
+	 		}
+	 		
+	 		for(int i = 0 ; i < placedLoose.size() ; i++) {
+	 			
+	 			Artboard board = placedLoose.get(i);
+	 			int index = placedAnimations.size() + i;
+	 			board.moveTo(result.left()[index] + board.width() / 2 , result.top()[index] - board.height() + board.height() / 2);
+	 			
+	 		}
 	 			 		
 	 	});
+		
+	}
+	
+	/**
+	 * Returns whether {@code animation} is set to follow the top row when the artboards are arranged.
+	 * 
+	 * @param animation an animation
+	 * @return Whether {@code animation} is appended to the top row.
+	 */
+	public boolean isAppendedToTopRow(Animation animation) {
+		
+		synchronized(appendedAnimations) {
+			
+			return appendedAnimations.contains(animation);
+			
+		}
+		
+	}
+	
+	/**
+	 * Sets whether {@code animation} follows the top row when the artboards are arranged. This does not arrange them.
+	 * 
+	 * @param animation an animation
+	 * @param appended whether it is appended to the top row
+	 */
+	public void setAppendedToTopRow(Animation animation , boolean appended) {
+		
+		synchronized(appendedAnimations) {
+			
+			if(appended) appendedAnimations.add(animation);
+			else appendedAnimations.remove(animation);
+			
+		}
+		
+	}
+	
+	/**
+	 * Returns whether {@code artboard} is set to follow the top row when the artboards are arranged.
+	 * 
+	 * @param artboard a loose artboard
+	 * @return Whether {@code artboard} is appended to the top row.
+	 */
+	public boolean isAppendedToTopRow(Artboard artboard) {
+		
+		synchronized(appendedToTopRow) {
+			
+			return appendedToTopRow.contains(artboard);
+			
+		}
+		
+	}
+	
+	/**
+	 * Sets whether {@code artboard}, if loose, follows the top row when the artboards are arranged. This does not arrange them.
+	 * 
+	 * @param artboard a loose artboard
+	 * @param appended whether it is appended to the top row
+	 */
+	public void setAppendedToTopRow(Artboard artboard , boolean appended) {
+		
+		synchronized(appendedToTopRow) {
+			
+			if(appended) appendedToTopRow.add(artboard);
+			else appendedToTopRow.remove(artboard);
+			
+		}
 		
 	}
 	
@@ -739,20 +1195,20 @@ public class CSSSProject implements SCShutDown {
 	 * @param callback code to invoke
 	 */
 	public void forEachNonVisualLayerPrototype(Consumer<NonVisualLayerPrototype> callback) {
-		
-		nonVisualLayerPrototypes.forEach(callback);
-		
+
+		nonVisualSchema.layerTypes().forEach(callback);
+
 	}
 
 	/**
 	 * Returns an iterator over all nonvisual layer prototypes of this project.
-	 * 
+	 *
 	 * @return Iterator over all nonvisual layer prototypes of this project.
 	 */
 	public Iterator<NonVisualLayerPrototype> nonvisualLayers() {
-		
-		return nonVisualLayerPrototypes.iterator();
-		
+
+		return nonVisualSchema.layerTypes().iterator();
+
 	}
 	
 	/**
@@ -811,50 +1267,17 @@ public class CSSSProject implements SCShutDown {
 	}
 	
 	/**
-	 * Invokes {@code callback} for each palette, of which there are 5 total.
-	 * 
+	 * Invokes {@code callback} for each palette whose background cells are drawn: the visual palette. Nonvisual layer types draw over the
+	 * art, so their palettes have no background to show or hide.
+	 *
 	 * @param callback code to invoke
 	 */
 	public void forEachPalette(Consumer<ArtboardPalette> callback) {
-		
+
 		callback.accept(visualPalette);
-		nonVisualPalettes.forEach(callback);
-		
+
 	}
 
-	/**
-	 * Invokes {@code callback} for each nonvisual palette, of which there are 4, one for each channel size.
-	 * 
-	 * @param callback code to invoke
-	 */
-	public void forEachNonVisualPalette(Consumer<ArtboardPalette> callback) {
-		
-		nonVisualPalettes.forEach(callback);
-		
-	}
-
-	/**
-	 * Invokes {@code callback} for each vector text box.
-	 * 
-	 * @param callback code to invoke
-	 */
-	public void forEachVectorTextBox(Consumer<VectorText> callback) {
-		
-		vectorTextBoxes.forEach(callback);
-		
-	}
-
-	/**
-	 * Returns an iterator over all vector text boxes of this project.
-	 * 
-	 * @return Iterator over all vector text boxes of this project.
-	 */
-	public Iterator<VectorText> textBoxes() {
-		
-		return vectorTextBoxes.iterator();
-		
-	}
-	
 	/**
 	 * Returns the number of channels per pixel for visual layers for this project.
 	 * 
@@ -895,9 +1318,9 @@ public class CSSSProject implements SCShutDown {
 	 * @return Number of nonvisual layer prototypes.
 	 */
 	public int numberNonVisualLayers() {
-		
-		return nonVisualLayerPrototypes.size();
-		
+
+		return nonVisualSchema.layerTypes().size();
+
 	}
 
 	/**
@@ -934,14 +1357,34 @@ public class CSSSProject implements SCShutDown {
 	}
 	
 	/**
-	 * Sets this project's current artboard to whichever artboard the given cursor world coordinates fall into. This will not change the 
+	 * Returns the artboard the given world coordinates fall into, or {@code null} if none does.
+	 *
+	 * @param worldX x world coordinate
+	 * @param worldY y world coordinate
+	 * @return Artboard containing the given point, or {@code null}.
+	 */
+	public Artboard artboardAt(float worldX , float worldY) {
+
+		synchronized(allArtboards) {
+
+			for(Artboard x : allArtboards) if(x.isCursorInBounds(worldX , worldY)) return x;
+			return null;
+
+		}
+
+	}
+
+	/**
+	 * Sets this project's current artboard to whichever artboard the given cursor world coordinates fall into. This will not change the
 	 * current artboard if none is under the cursor.
 	 * 
 	 * @param cursorWorldX x world coordinate of the cursor 
 	 * @param cursorWorldY y world coordinate of the cursor 
 	 */
 	public void setCurrentArtboardByMouse(float cursorWorldX , float cursorWorldY) {
-		
+
+		if(paletteEditing) return;
+
 		synchronized(allArtboards) {
 			
 			for(Artboard x : allArtboards) if(x.isCursorInBounds(cursorWorldX , cursorWorldY)) { 
@@ -956,14 +1399,14 @@ public class CSSSProject implements SCShutDown {
 	}
 	
 	/**
-	 * Returns the current artboard.
-	 * 
+	 * Returns the current artboard, which is the shown palette's {@link PaletteArtboard} while the palette editor is open.
+	 *
 	 * @return The current artboard.
 	 */
 	public Artboard currentArtboard() {
-		
-		return currentArtboard;
-		
+
+		return paletteEditing ? paletteSet.shown().canvas() : currentArtboard;
+
 	}
 	
 	/**
@@ -1027,28 +1470,17 @@ public class CSSSProject implements SCShutDown {
 	 * @return The number of channels per pixel of the current layer for the current artboard, or 4 if none is active.
 	 */
 	public int getChannelsPerPixelOfCurrentLayer() {
+
+		if(paletteEditing) return channelsPerPixel;
 		
 		if(currentArtboard != null) {
 			
 			if(currentArtboard.activeLayer() instanceof VisualLayer) return channelsPerPixel;
-			else return ((NonVisualLayer) currentArtboard.activeLayer()).bytesPerPixel();
-		
+			//nonvisual values are stored as the four bytes of their 32 bit pattern
+			else return 4;
+
 		} else return channelsPerPixel;
-		
-	}
-	
-	/**
-	 * Gets a nonvisual palette by {@code sizeBytes}, which corresponds to the number of channels per pixel for the returned palette. 
-	 * 
-	 * @param channels the channels per pixel of the palette being queried
-	 * @return Nonvisual artboard palette used for nonvisual layers whose channel per pixel is {@code sizeBytes}.
-	 */
-	public ArtboardPalette getNonVisualPaletteBySize(int channels) {
-		
-		assert channels > 0 && channels <= NonVisualLayerPrototype.MAX_SIZE_BYTES : "Invalid size in bytes for a nonvisual layer.";
-		
-		return nonVisualPalettes.get(channels - 1);
-		
+
 	}
 	
 	/**
@@ -1114,24 +1546,57 @@ public class CSSSProject implements SCShutDown {
 	 */
 	public void forValidArtboardsForAnimation(Animation animation , Consumer<Artboard> callback) {
 		
-		//valid artboards are those who aren't shallow copies and who dont have a shallow copy in the animation 
 		forEachNonShallowCopiedArtboard(artboard -> {
-			
-			if(animation.frameWidth() == 0 || (!animation.hasArtboard(artboard) && animation.matchesDimensions(artboard))) { 
-				
-				//this part stops the callback from being called on an artboard whose alias is in this animation.
-				for(AnimationFrame frame : animation.frames) {
-					
-					if(copier.isCopy(frame.board) && copier.getSourceOf(frame.board) == artboard) return;
-					
-				}
-				
-				callback.accept(artboard);
-				
-			}						
-			
+
+			if(isValidArtboardForAnimation(animation , artboard)) callback.accept(artboard);
+
 		});
-		
+
+	}
+
+	/**
+	 * Returns whether {@code artboard} can be added to {@code animation}. Valid artboards are not shallow copies, are not already in the
+	 * animation, have no shallow copy in the animation, and have the same dimensions as the animation's frames, unless it has none.
+	 *
+	 * @param animation an animation
+	 * @param artboard an artboard
+	 * @return {@code true} if {@code artboard} can be added to {@code animation}.
+	 */
+	public boolean isValidArtboardForAnimation(Animation animation , Artboard artboard) {
+
+		if(copier.isCopy(artboard)) return false;
+		if(animation.frameWidth() != 0 && (animation.hasArtboard(artboard) || !animation.matchesDimensions(artboard))) return false;
+
+		//an artboard whose alias is in this animation can't be added again
+		for(AnimationFrame frame : animation.frames) {
+
+			if(copier.isCopy(frame.board) && copier.getSourceOf(frame.board) == artboard) return false;
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Returns the index of the frame of {@code animation} that shows {@code artboard}, either itself or a shallow copy of it, or
+	 * {@literal -1} if no frame does.
+	 *
+	 * @param animation an animation
+	 * @param artboard an artboard that is not a shallow copy
+	 * @return Index of a frame showing {@code artboard}, or {@literal -1}.
+	 */
+	public int indexOfFrameShowing(Animation animation , Artboard artboard) {
+
+		for(int i = 0 ; i < animation.frames.size() ; i++) {
+
+			Artboard board = animation.frames.get(i).board;
+			if(board == artboard || (copier.isCopy(board) && copier.getSourceOf(board) == artboard)) return i;
+
+		}
+
+		return -1;
+
 	}
 	
 	/**
@@ -1193,11 +1658,14 @@ public class CSSSProject implements SCShutDown {
 	@RenderThreadOnly public void removeArtboard(Artboard artboard) {
 		
 		Objects.requireNonNull(artboard);
-		if(artboard == currentArtboard) currentArtboard = null;
+		forgetTileUse(artboard);
+		//like removing an animation frame, the artboard after the removed one becomes current, or the one before it if it was the last
+		if(artboard == currentArtboard) currentArtboard = neighborOfRemoved(artboard);
 
 		synchronized(allArtboards) {
 			
 			allArtboards.remove(artboard);
+			artboardListVersion++;
 
 		}
 
@@ -1221,6 +1689,7 @@ public class CSSSProject implements SCShutDown {
 					removeArtboardFromAnimation(copy);
 					copier.removeCopy(copy);
 					allArtboards.remove(copy);
+					artboardListVersion++;
 					copy.shutDown();
 				
 				}
@@ -1238,6 +1707,37 @@ public class CSSSProject implements SCShutDown {
 	
 	}
 	
+	/**
+	 * Returns the artboard after {@code artboard} in the list of all artboards, or the one before it if it is last, skipping the shallow 
+	 * copies that are removed along with it. Returns <code>null</code> if no other artboard would be left.
+	 */
+	private Artboard neighborOfRemoved(Artboard artboard) {
+
+		List<Artboard> removedToo = shallowCopiesOf(artboard);
+
+		synchronized(allArtboards) {
+
+			int index = allArtboards.indexOf(artboard);
+			for(int i = index + 1 ; i < allArtboards.size() ; i++) if(!removedToo.contains(allArtboards.get(i))) return allArtboards.get(i);
+			for(int i = index - 1 ; i >= 0 ; i--) if(!removedToo.contains(allArtboards.get(i))) return allArtboards.get(i);
+
+		}
+
+		return null;
+
+	}
+
+	/**
+	 * Returns a number that changes whenever an artboard is added to or removed from this project, including shallow copies.
+	 * 
+	 * @return Version of the list of artboards.
+	 */
+	public int artboardListVersion() {
+
+		return artboardListVersion;
+
+	}
+
 	@RenderThreadOnly public AnimationFrame removeArtboardFromAnimation(Artboard removeFromAnim) {
 		
 		for(Animation x : animations) {
@@ -1288,9 +1788,10 @@ public class CSSSProject implements SCShutDown {
 	 * @return The current palette for the the active layer of the active artboard.
 	 */
 	public ArtboardPalette currentPalette() {
-			
+
+		if(paletteEditing) return paletteSet.shown().palette();
 		if(currentArtboard == null || currentArtboard.isActiveLayerVisual()) return visualPalette;
-		else return getNonVisualPaletteBySize(currentArtboard.activeLayerChannelsPerPixel());
+		else return currentArtboard.activeLayer().palette();
 		
 	}
 	
@@ -1349,7 +1850,7 @@ public class CSSSProject implements SCShutDown {
 	public int getNumberNonCopiedArtboards() {
 		
 		SCIntReferencer counter = new SCIntReferencer(0);
-		allArtboards.stream().filter(artboard -> !copier.isCopy(artboard)).forEach(artboard -> counter.mutate(x -> x + 1));
+		allArtboards.stream().filter(artboard -> !copier.isCopy(artboard)).forEach(_ -> counter.mutate(x -> x + 1));
 		return counter.get();
 		
 	}
@@ -1407,8 +1908,7 @@ public class CSSSProject implements SCShutDown {
 		
 		forEachNonVisualLayerPrototype(nvlP -> {
 			
-			NonVisualLayer layer = new NonVisualLayer(newArtboard , getNonVisualPaletteBySize(nvlP.sizeBytes()) , nvlP);
-			newArtboard.addNonVisualLayer(layer);
+			newArtboard.addNonVisualLayer(new NonVisualLayer(newArtboard , nvlP));
 		
 		});
 		
@@ -1440,13 +1940,58 @@ public class CSSSProject implements SCShutDown {
 	 */
 	private boolean isArtboardNameTaken(String name) {
 
+		return isArtboardNameTaken(name , null);
+
+	}
+
+	/**
+	 * Same as {@link #isArtboardNameTaken(String)}, but {@code ignored} does not count as using the name.
+	 */
+	private boolean isArtboardNameTaken(String name , Artboard ignored) {
+
 		synchronized(allArtboards) {
 
-			for(Artboard x : allArtboards) if(!copier.isCopy(x) && x.name.equals(name)) return true;
+			for(Artboard x : allArtboards) if(x != ignored && !copier.isCopy(x) && x.name.equals(name)) return true;
 
 		}
 
 		return false;
+
+	}
+
+	/**
+	 * Returns whether {@code artboard} could be renamed to {@code name}: the name must not be blank and no other artboard may use it.
+	 *
+	 * @param artboard an artboard of this project, or a shallow copy of one
+	 * @param name a possible new name
+	 * @return Whether {@code name} is usable for {@code artboard}.
+	 */
+	public boolean canRenameArtboard(Artboard artboard , String name) {
+
+		if(name.isBlank()) return false;
+		return !isArtboardNameTaken(name , copier.isCopy(artboard) ? copier.getSourceOf(artboard) : artboard);
+
+	}
+
+	/**
+	 * Renames {@code artboard}, and its shallow copies, which share its name. If another artboard already uses {@code name}, a number in
+	 * parentheses is added, as for new artboards.
+	 *
+	 * @param artboard an artboard of this project, or a shallow copy of one
+	 * @param name the new name
+	 * @return The name the artboard ended up with.
+	 */
+	public String renameArtboard(Artboard artboard , String name) {
+
+		Artboard source = copier.isCopy(artboard) ? copier.getSourceOf(artboard) : artboard;
+
+		int suffix = 2;
+		if(isArtboardNameTaken(name , source)) while(isArtboardNameTaken(name + " (" + suffix + ")" , source)) suffix++;
+		final String unique = isArtboardNameTaken(name , source) ? name + " (" + suffix + ")" : name;
+
+		source.name = unique;
+		copier.forEachCopyOf(source , copy -> copy.name = unique);
+		return unique;
 
 	}
 
@@ -1480,6 +2025,47 @@ public class CSSSProject implements SCShutDown {
 
 	}
 	
+	/**
+	 * Creates a loose artboard from each region of {@code source}. See {@link Artboard#copyRegion(String, Artboard, CSSSProject, int, int,
+	 * int, int) Artboard.copyRegion} for what is copied. The artboard of the region at index {@code i} is named {@code baseName} followed
+	 * by {@code i + 1}, made unique. Artboards are not rearranged.
+	 *
+	 * @param source artboard to break apart
+	 * @param baseName start of the names of the new artboards
+	 * @param regions regions of {@code source}, each as {@code {leftX , bottomY , width , height}} in pixel indices
+	 * @param skipEmpty whether to skip regions in which no layer of {@code source} has a pixel
+	 * @return The new artboards, in the order of their regions, with {@code null} in place of each skipped region.
+	 */
+	@RenderThreadOnly public List<Artboard> breakApart(Artboard source , String baseName , List<int[]> regions , boolean skipEmpty) {
+
+		List<Artboard> pieces = new ArrayList<>();
+
+		//lines put their pixels in their layers, which must not be copied
+		source.withdrawAllObjects();
+
+		for(int i = 0 ; i < regions.size() ; i++) {
+
+			int[] region = regions.get(i);
+			if(skipEmpty && source.regionIsEmpty(region[0] , region[1] , region[2] , region[3])) {
+
+				pieces.add(null);
+				continue;
+
+			}
+
+			String name = uniqueArtboardName(baseName + " " + (i + 1));
+			Artboard piece = Artboard.copyRegion(name , source , this , region[0] , region[1] , region[2] , region[3]);
+			addLooseArtboardDontArrange(piece);
+			pieces.add(piece);
+
+		}
+
+		source.showAllObjects();
+
+		return pieces;
+
+	}
+
 	/**
 	 * Deep copies the source artboard, naming the copy the given name.
 	 * 
@@ -1515,32 +2101,9 @@ public class CSSSProject implements SCShutDown {
 	 */
 	public Animation createAnimation(String name) {
 		
-		Animation newAnimation = new Animation(name , engine::realtimeFrameTime);
+		Animation newAnimation = new Animation(name);
 		addAnimation(newAnimation);
 		return newAnimation;
-		
-	}
-	
-	/**
-	 * Creates a new nonvisual layer prototype from the given parameters and gives a new copy of it to each artboard.
-	 * 
-	 * @param name name of the nonvisual layer
-	 * @param sizeBytes size in bytes of pixels of the nonvisual layer
-	 * @return Instance of the nonvisual layer prototype.
-	 */
-	public NonVisualLayerPrototype createNonVisualLayer(String name , int sizeBytes) {
-		
-		NonVisualLayerPrototype newNVL = new NonVisualLayerPrototype(sizeBytes , name);
-		
-		addNonVisualLayerPrototype(newNVL);
-		forEachNonShallowCopiedArtboard(artboard -> {
-			
-			NonVisualLayer layer = new NonVisualLayer(artboard , getNonVisualPaletteBySize(sizeBytes) , newNVL);			
-			artboard.addNonVisualLayer(layer);
-			
-		});
-		
-		return newNVL;
 		
 	}
 	
@@ -1589,6 +2152,7 @@ public class CSSSProject implements SCShutDown {
 		synchronized(allArtboards) {
 			
 			allArtboards.add(index , artboard);
+			artboardListVersion++;
 			
 		}
 		
@@ -1615,6 +2179,7 @@ public class CSSSProject implements SCShutDown {
 		synchronized(allArtboards) {
 			
 			allArtboards.add(add);
+			artboardListVersion++;
 			
 		}
 		
@@ -1636,6 +2201,7 @@ public class CSSSProject implements SCShutDown {
 		synchronized(allArtboards) {
 			
 			allArtboards.add(index , add);
+			artboardListVersion++;
 			
 		}
 		
@@ -1650,6 +2216,7 @@ public class CSSSProject implements SCShutDown {
 		synchronized(allArtboards) {
 			
 			allArtboards.add(newArtboard);
+			artboardListVersion++;
 			
 		}
 		
@@ -1661,12 +2228,6 @@ public class CSSSProject implements SCShutDown {
 
 	}
 	
-	private void addNonVisualLayerPrototype(NonVisualLayerPrototype newNonVisualLayerPrototype) {
-		
-		 nonVisualLayerPrototypes.add(newNonVisualLayerPrototype);
-				
-	}
-
 	/**
 	 * Adds the given visual layer prototype to this project's list of visual layer prototypes.
 	 * 
@@ -1683,7 +2244,7 @@ public class CSSSProject implements SCShutDown {
 	 * 
 	 * @param newAnimation animation to add
 	 */
-	private void addAnimation(Animation newAnimation) {
+	public void addAnimation(Animation newAnimation) {
 		
 		animations.add(newAnimation);
 		
@@ -1691,7 +2252,7 @@ public class CSSSProject implements SCShutDown {
 	
 	void resizeIndexTextures() {
 		
-		forEachNonShallowCopiedArtboard(artboard -> {});
+		forEachNonShallowCopiedArtboard(_ -> {});
 		
 	}
 
@@ -1750,66 +2311,19 @@ public class CSSSProject implements SCShutDown {
  	public void toggleFreemoveMode() {
  		
  		freemoveMode = !freemoveMode;
- 		
- 	}
- 	
- 	/**
- 	 * Adds a vector text box to the project which will use the given typeface.
- 	 * 
- 	 * @param typeface a nanoVG typeface
- 	 */
- 	public void addVectorTextBox(SCNanoVGTypeface typeface) {
- 		
- 		vectorTextBoxes.add(new VectorText(typeface));
- 		
+
  	}
 
- 	/**
- 	 * Adds a vector text box containing the given text to the project which will use the given typeface.
- 	 * 
- 	 * @param typeface a nanoVG typeface
- 	 * @param sourceText text for the textbox to contain
- 	 */
- 	public void addVectorTextBox(SCNanoVGTypeface typeface , String sourceText) {
- 		
- 		vectorTextBoxes.add(new VectorText(typeface , sourceText));
- 		
- 	}
- 	
- 	/**
- 	 * Returns the current vector text box.
- 	 * 
- 	 * @return Current vector text box.
- 	 */
- 	public VectorText currentTextBox() {
- 		
- 		return currentText;
- 		
- 	}
- 	
- 	/**
- 	 * Sets the current vector text box to {@code newCurrent}.
- 	 * 
- 	 * @param newCurrent vector text box to make current
- 	 */
- 	public void currentTextBox(VectorText newCurrent) {
- 		
- 		if(newCurrent == currentText) currentText = null;
- 		else this.currentText = newCurrent;
- 		
- 	}
- 	
  	/**
  	 * Handles freemove mode.
  	 * 
  	 * @param cursorWorldCoords cursor world coordinates
  	 */
  	@RenderThreadOnly public void runFreemove(float[] cursorWorldCoords) {
-		
+
+ 		if(paletteEditing) return;
  		if(freemoveMode && currentArtboard != null) freemoveArtboard(cursorWorldCoords);
- 		if(freemoveText && currentText != null) freemoveTextBox(cursorWorldCoords);
- 		else if (!freemoveText && currentText != null) dragTextBox(cursorWorldCoords); 		
- 		
+
  	}
  	
  	private void freemoveArtboard(float[] cursorWorldCoords) {
@@ -1870,20 +2384,7 @@ public class CSSSProject implements SCShutDown {
 		}		
 	
  	}
- 	
- 	private void freemoveTextBox(float[] cursorCoords) {
- 		
- 		currentText.moveTo(cursorCoords[0] , cursorCoords[1]);
- 		if(Control.ARTBOARD_INTERACT.pressed()) freemoveText = false;
- 		
- 	}
- 	
- 	private void dragTextBox(float[] cursorCoords) {
- 		
- 		if(Control.MOVE_SELECTION_AREA.pressed()) currentText.moveCorner(cursorCoords[0] , cursorCoords[1]);
- 		
- 	}
- 	
+
  	private void resolveCollision(Artboard x , int deltaX , int deltaY) {
 
 		if(deltaX > deltaY) x.translate(deltaX , 0);
@@ -1920,51 +2421,8 @@ public class CSSSProject implements SCShutDown {
  	public void toggleFreemoveCheckCollisions() {
  		
  		freemoveCheckCollisions = !freemoveCheckCollisions;
- 		
- 	}
- 	
- 	/**
- 	 * Removes the given text box from this project.
- 	 * 
- 	 * @param text text bxo to remove
- 	 */
- 	public void removeTextBox(VectorText text) {
- 		
- 		vectorTextBoxes.remove(text);
- 		text.shutDown();
- 		
- 	}
- 	
- 	/**
- 	 * Toggles on or off whether currently moving text boxes.
- 	 */
- 	public void toggleMovingText() {
- 		
- 		freemoveText = !freemoveText;
- 		
- 	}
- 	
-	/**
-	 * Returns whether currently moving text.
-	 * 
-	 * @return Whether currently moving text.
-	 */
-	public boolean movingText() {
-		
-		return freemoveText;
-		
-	}
 
-	/**
-	 *  Sets the state of moving text.
-	 * 
-	 * @param movingText whether to move text around
-	 */
-	public void movingText(boolean movingText) {
-		
-		this.freemoveText = movingText;
-		
-	}
+ 	}
 
 	/**
 	 * Invokes the given callback for each shape in this project. 
@@ -1980,34 +2438,55 @@ public class CSSSProject implements SCShutDown {
 	}
 	
 	/**
-	 * Returns an {@link Iterator} over all {@link Shape}s in this project. 
-	 * 
-	 * @return Iterator over all shapes in this project.
-	 */
-	public Iterator<Shape> allShapes() {
-		
-		return new ProjectShapesIterator(this);
-		
-	}
-	
-	/**
 	 * Computes size and position data needed for exporting.
 	 * 
 	 * @return Record storing width, height, and midpoint information.
 	 */
 	public ProjectSizeAndPositions getProjectSizeAndPositions() {
 
+		return sizeAndPositions(false);
+
+	}
+
+	/**
+	 * Computes the size and position of exported images, which cover every artboard and every text note that is not hidden.
+	 *
+	 * @return Record storing width, height, and midpoint information.
+	 */
+	public ProjectSizeAndPositions getExportBounds() {
+
+		return sizeAndPositions(true);
+
+	}
+
+	private ProjectSizeAndPositions sizeAndPositions(boolean includeTextNotes) {
+
 		//gather information about the state of the objects being saved
 		
 		//world coordinates notating the extreme points of the project
-		float rightmostX = 0 , leftmostX = Integer.MAX_VALUE , uppermostY = 0 , lowermostY = Integer.MAX_VALUE;
+		//the maximums start at the lowest value rather than 0, which would stretch the bounds to the origin when everything is left of or
+		//below it
+		float rightmostX = -Integer.MAX_VALUE , leftmostX = Integer.MAX_VALUE , uppermostY = -Integer.MAX_VALUE , lowermostY = Integer.MAX_VALUE;
+		boolean found = false;
+
+		//notes can be anywhere, including entirely left of or below every artboard
+		if(includeTextNotes) for(TextNote x : textNotes) if(!x.hidden()) {
+
+			found = true;
+			rightmostX = Math.max(rightmostX , x.rightX());
+			leftmostX = Math.min(leftmostX , x.leftX());
+			uppermostY = Math.max(uppermostY , x.topY());
+			lowermostY = Math.min(lowermostY , x.bottomY());
+
+		}
 		
 	 	Iterator<Artboard> artboards = allArtboards();
 		
 	 	while(artboards.hasNext()) {
 			
 			Artboard x = artboards.next();
-			
+			found = true;
+
 			//dont use else if's here because if there is only one artboard, we wont set all values, which we need to do.
 			if(x.rightX() > rightmostX) rightmostX = x.rightX();
 			if(x.leftX() < leftmostX) leftmostX = x.leftX();
@@ -2016,6 +2495,9 @@ public class CSSSProject implements SCShutDown {
 			
 		}
 		
+		//an empty project has no bounds
+		if(!found) return new ProjectSizeAndPositions(0 , 0 , 0 , 0 , 0 , 0 , 0 , 0);
+
 		float
 			width = rightmostX - leftmostX ,
 			height = uppermostY - lowermostY ,				
@@ -2066,25 +2548,12 @@ public class CSSSProject implements SCShutDown {
 
  		}
  		
- 		//nonvisual
- 		for(NonVisualLayerDataChunk x : chunk.nonVisualLayers()) loadLayer(newArtboard , x);
- 		
- 		//set active layer
- 		if(chunk.isActiveLayerVisual()) { 
- 			
- 			newArtboard.setActiveLayer(newArtboard.getVisualLayer(chunk.activeLayerIndex()));
- 			newArtboard.showAllNonHiddenVisualLayers();
- 			
- 		} else { 
- 			
- 			Layer active = newArtboard.getNonVisualLayer(chunk.activeLayerIndex());
- 			newArtboard.setActiveLayer(active);
- 			active.show(newArtboard); 
- 			
- 		}
- 		
+ 		//nonvisual layers of files before NVQ are dropped, so an artboard that had one active starts on its first visual layer
+ 		newArtboard.setActiveLayer(newArtboard.getVisualLayer(chunk.isActiveLayerVisual() ? chunk.activeLayerIndex() : 0));
+ 		newArtboard.showAllNonHiddenVisualLayers();
+
  		return newArtboard;
- 		
+
  	}
 
  	private Layer loadLayer(Artboard artboard , VisualLayerDataChunk chunk) {
@@ -2093,45 +2562,73 @@ public class CSSSProject implements SCShutDown {
  		
  	}
 
- 	private Layer loadLayer(Artboard artboard , NonVisualLayerDataChunk chunk) {
- 		
- 		return loadLayer(artboard , chunk.name() , chunk.hiding() , chunk.locked() , chunk.isCompressed() , chunk.pixelData());
- 		
- 	}
- 	
- 	private void loadAnimation(AnimationChunk x) {
- 		
+ 	private void loadAnimation(AnimationChunk x , boolean zeroTimeFramesAreOff) {
+
  		Animation animation = createAnimation(x.name());
- 		animation.defaultSwapType(AnimationSwapType.valueOf(x.defaultSwapType()));
- 		animation.setTime(x.defaultSwapTime());
- 		animation.setUpdates(x.defaultUpdates());
- 		
+ 		float defaultTime = loadedFrameTime(x.defaultSwapType() , x.defaultSwapTime() , x.defaultUpdates() , zeroTimeFramesAreOff);
+ 		animation.setTime(defaultTime);
+
  		currentAnimation(animation);
- 		
+
  		for(AnimationFrameChunk y : x.frames()) {
- 			
+
  			appendArtboardToCurrentAnimationDontArrange(getArtboard(y.artboardName()));
  			//most recent frame
- 			AnimationFrame frame = animation.getFrame(animation.numberFrames() - 1); 			
- 			AnimationSwapType swapType = AnimationSwapType.valueOf(y.swapType());
- 			animation.setFrameSwapType(animation.numberFrames() -1, swapType);
- 			
- 			if(y.frameTime() == animation.getFrameTime.getAsFloat()) frame.time(animation.defaultSwapTime());
- 			else frame.time(new FloatReference(y.frameTime()));
- 			
- 			if(y.frameUpdates() == animation.getUpdates.getAsInt()) frame.updates(animation.defaultUpdateAmount());
- 			else {
+ 			AnimationFrame frame = animation.getFrame(animation.numberFrames() - 1);
+ 			float time = loadedFrameTime(y.swapType() , y.frameTime() , y.frameUpdates() , zeroTimeFramesAreOff);
+ 			if(time == defaultTime) frame.time(animation.defaultSwapTime());
+ 			else frame.time(new FloatReference(time));
 
- 				//SCIntReferencer(int) in the STEEL Core jar ignores its argument, so the value must be set separately
- 				SCIntReferencer updates = new SCIntReferencer();
- 				updates.set(y.frameUpdates());
- 				frame.updates(updates);
-
- 			}
- 			
  		}
- 		
+
  	}
+
+ 	/**
+ 	 * Returns the milliseconds a saved frame lasts. Frames are only timed in milliseconds now, and 0 milliseconds turns a frame off. Older
+ 	 * files could also time frames in updates, and their 0 millisecond frames showed for one update; both are converted at 60 updates a
+ 	 * second, as one update at least.
+ 	 */
+ 	private static float loadedFrameTime(String swapType , float millis , int updates , boolean zeroTimeFramesAreOff) {
+
+ 		if(zeroTimeFramesAreOff) return millis;
+ 		if(AnimationSwapType.SWAP_BY_UPDATES.name().equals(swapType)) return Math.round(Math.max(updates , 1) * 1000f / 60f);
+ 		return millis == 0 ? Math.round(1000f / 60f) : millis;
+
+ 	}
+
+	private void loadTextNote(TextNoteChunk chunk) {
+
+		TextSettings settings = chunk.settings();
+
+		//the font may have been removed from assets/fonts since the project was saved
+		if(!TextRasterizer.THE_RASTERIZER.hasFont(settings.font())) {
+
+			List<String> fonts = TextRasterizer.THE_RASTERIZER.fontNames();
+			if(fonts.isEmpty()) {
+
+				Logging.syserrln("No fonts are available, so the text note \"" + settings.text() + "\" was not loaded.");
+				return;
+
+			}
+
+			Logging.syserrln("Font " + settings.font() + " is missing, using " + fonts.get(0) + " for \"" + settings.text() + "\".");
+			settings = settings.withFont(fonts.get(0));
+
+		}
+
+		try {
+
+			TextNote note = new TextNote(settings , chunk.leftX() , chunk.bottomY() , channelsPerPixel);
+			note.hidden(chunk.hidden());
+			textNotes.add(note);
+
+		} catch(IllegalArgumentException e) {
+
+			Logging.syserrln("The text note \"" + settings.text() + "\" covers no pixels and was not loaded.");
+
+		}
+
+	}
 
 	private void loadBezierLines(ArtboardShapesAndLinesChunk x, Artboard artboard) {
 		
@@ -2140,8 +2637,17 @@ public class CSSSProject implements SCShutDown {
 			
 			LineChunk line = bezier.line();
 			int layerIndex = line.layerIndex();
-			Layer owner = line.belongsToVisualLayer() ? artboard.getVisualLayer(layerIndex) : artboard.getNonVisualLayer(layerIndex);
-			BezierLine loaded = owner.newBezierLine(line.color());
+			//objects of nonvisual layers from before NVQ are dropped with their layers; their palette cells are skipped too
+			if(!line.belongsToVisualLayer()) {
+
+				droppedObjectCells.computeIfAbsent(artboard , _ -> new int[4])[3] += 1;
+				continue;
+
+			}
+
+			Layer owner = artboard.getVisualLayer(layerIndex);
+			//curves are saved with the bezier lines, told apart by their kind
+			PointLine loaded = bezier.iterations() == CTSP2File.CURVE_KIND ? owner.newCurveLine(line.color()) : owner.newBezierLine(line.color());
 			loaded.setEndpoint1(artboard, line.endpoint1X(), line.endpoint1Y());
 			loaded.setEndpoint2(artboard, line.endpoint2X(), line.endpoint2Y());
 			loaded.thickness(line.thickness()); 				
@@ -2158,7 +2664,15 @@ public class CSSSProject implements SCShutDown {
 			
 			LineChunk line = linear.line();
 			int layerIndex = line.layerIndex();
-			Layer owner = line.belongsToVisualLayer() ? artboard.getVisualLayer(layerIndex) : artboard.getNonVisualLayer(layerIndex);
+			//objects of nonvisual layers from before NVQ are dropped with their layers; their palette cells are skipped too
+			if(!line.belongsToVisualLayer()) {
+
+				droppedObjectCells.computeIfAbsent(artboard , _ -> new int[4])[2] += 1;
+				continue;
+
+			}
+
+			Layer owner = artboard.getVisualLayer(layerIndex);
 			LinearLine loaded = owner.newLinearLine(line.color());
 			loaded.setEndpoint1(artboard, line.endpoint1X(), line.endpoint1Y());
 			loaded.setEndpoint2(artboard, line.endpoint2X(), line.endpoint2Y());
@@ -2175,7 +2689,15 @@ public class CSSSProject implements SCShutDown {
 			
 			ShapeChunk shape = rectangle.shape();
 			int layerIndex = shape.layerIndex();
-			Layer owner = shape.belongsToVisualLayer() ? artboard.getVisualLayer(layerIndex) : artboard.getNonVisualLayer(layerIndex);
+			//objects of nonvisual layers from before NVQ are dropped with their layers; their palette cells are skipped too
+			if(!shape.belongsToVisualLayer()) {
+
+				droppedObjectCells.computeIfAbsent(artboard , _ -> new int[4])[1] += 2;
+				continue;
+
+			}
+
+			Layer owner = artboard.getVisualLayer(layerIndex);
 			Rectangle loaded = owner.newRectangle(
 				artboard, 
 				shape.width(), 
@@ -2187,7 +2709,7 @@ public class CSSSProject implements SCShutDown {
 			);
 			
 			loaded.hide(shape.hide());
-			loaded.moveTo(artboard.midX() + shape.offsetX(), artboard.midY() + shape.offsetY());
+			placeLoadedShape(artboard , loaded , shape.offsetX() , shape.offsetY());
 			
 		}
 		
@@ -2200,11 +2722,24 @@ public class CSSSProject implements SCShutDown {
 			
 			ShapeChunk shape = ellipse.shape();
 			int layerIndex = shape.layerIndex();
-			Layer owner = shape.belongsToVisualLayer() ? artboard.getVisualLayer(layerIndex) : artboard.getNonVisualLayer(layerIndex); 				
+			//objects of nonvisual layers from before NVQ are dropped with their layers; their palette cells are skipped too
+			if(!shape.belongsToVisualLayer()) {
+
+				droppedObjectCells.computeIfAbsent(artboard , _ -> new int[4])[0] += 2;
+				continue;
+
+			}
+
+			Layer owner = artboard.getVisualLayer(layerIndex);
+			/*
+			 * Ellipses saved before they were drawn into layers were drawn one pixel wider and taller than their saved size, their radius
+			 * out from the middle in each direction. Those files have a positive iteration count; newer ones save the exact box.
+			 */
+			boolean exactBox = ellipse.iterations() == CTSP2File.EXACT_ELLIPSE_BOX;
 			Ellipse loaded = owner.newEllipse(
 				artboard , 
-				ellipse.xRadius() , 
-				ellipse.yRadius() , 
+				exactBox ? shape.width() : 2 * ellipse.xRadius() + 1 , 
+				exactBox ? shape.height() : 2 * ellipse.yRadius() + 1 , 
 				shape.borderColor() , 
 				shape.fillColor() ,  
 				shape.fill(), 
@@ -2212,10 +2747,23 @@ public class CSSSProject implements SCShutDown {
 			);
 			
 			loaded.hide(shape.hide());				
-			loaded.moveTo(artboard.midX() + shape.offsetX(), artboard.midY() + shape.offsetY());
+			placeLoadedShape(artboard , loaded , shape.offsetX() , shape.offsetY());
 			
 		}
 		
+	}
+
+	/*
+	 * Moves a loaded shape so its middle is the saved offset from the middle of its artboard. Shapes are drawn when the project shows its
+	 * artboards' shapes and lines after loading.
+	 */
+	private void placeLoadedShape(Artboard artboard , Shape shape , float offsetX , float offsetY) {
+
+		shape.position(
+			Math.round(artboard.width() / 2f + offsetX - shape.shapeWidth() / 2f) ,
+			Math.round(artboard.height() / 2f + offsetY - shape.shapeHeight() / 2f)
+		);
+
 	}
 	
 	/**
@@ -2226,13 +2774,24 @@ public class CSSSProject implements SCShutDown {
 	 * @throws IllegalArgumentException if {@code copy} is not a shallow copy.
 	 */
 	public void moveCameraToSourceOf(Artboard copy) {
-		
-		Artboard source = getSource(copy);
+
+		moveCameraTo(getSource(copy));
+
+	}
+
+	/**
+	 * Moves the camera so it is centered on {@code artboard}.
+	 *
+	 * @param artboard an artboard of this project
+	 * @throws NullPointerException if {@code artboard} is <code>null</code>.
+	 */
+	public void moveCameraTo(Artboard artboard) {
+
 		Matrix4f cameraTranslation = engine.camera().viewTranslation();
 		Vector3f translationBuffer = new Vector3f();
 		cameraTranslation.getTranslation(translationBuffer);
-		cameraTranslation.translate(translationBuffer.negate().sub(source.midX() , source.midY() , 0));									
-		
+		cameraTranslation.translate(translationBuffer.negate().sub(artboard.midX() , artboard.midY() , 0));
+
 	}
 	
 	public void registerSourceAndShallowCopies(Artboard source , List<Artboard> shallowCopies) {
@@ -2241,12 +2800,393 @@ public class CSSSProject implements SCShutDown {
 		
 	}
 	
+	/**
+	 * Adds a tile set.
+	 *
+	 * @param index the index to put it at
+	 * @param set a tile set
+	 */
+	public void addTileSet(int index , TileSet set) {
+
+		tilesets.add(index , set);
+
+	}
+
+	/**
+	 * Removes a tile set. If it was current, the one that takes its place or the one before it becomes current.
+	 *
+	 * @param set a tile set of this project
+	 * @return The index it had.
+	 */
+	public int removeTileSet(TileSet set) {
+
+		int index = tilesets.indexOf(set);
+		tilesets.remove(index);
+		if(currentTileSet == set) currentTileSet = tilesets.isEmpty() ? null : tilesets.get(Math.min(index , tilesets.size() - 1));
+		return index;
+
+	}
+
+	/**
+	 * Returns the tile sets of this project.
+	 *
+	 * @return The tile sets.
+	 */
+	public List<TileSet> getTileSets() {
+
+		return tilesets;
+
+	}
+
+	/**
+	 * Returns the number of tile sets of this project.
+	 *
+	 * @return Number of tile sets.
+	 */
+	public int numberTileSets() {
+
+		return tilesets.size();
+
+	}
+
+	/**
+	 * Returns the current tile set.
+	 *
+	 * @return The current tile set, or {@code null}.
+	 */
+	public TileSet currentTileSet() {
+
+		return currentTileSet;
+
+	}
+
+	/**
+	 * Sets the current tile set.
+	 *
+	 * @param set a tile set of this project, or {@code null}
+	 */
+	public void currentTileSet(TileSet set) {
+
+		currentTileSet = set;
+
+	}
+
+	/**
+	 * Returns whether a tile set may be given a name, which must not be blank or the name of another tile set.
+	 *
+	 * @param set the tile set being named, or {@code null} for a new one
+	 * @param name a name
+	 * @return Whether the name can be used.
+	 */
+	public boolean canNameTileSet(TileSet set , String name) {
+
+		if(name.isBlank()) return false;
+
+		for(int i = 0 ; i < tilesets.size() ; i++) if(tilesets.get(i) != set && tilesets.get(i).name().equals(name)) return false;
+		return true;
+
+	}
+
+	/**
+	 * Renames a tile set.
+	 *
+	 * @param set a tile set of this project
+	 * @param name its new name
+	 */
+	public void renameTileSet(TileSet set , String name) {
+
+		set.setName(name);
+
+	}
+
+	/**
+	 * Returns whether an artboard is a tile of any tile set.
+	 *
+	 * @param artboard an artboard, which isn't a shallow copy
+	 * @return Whether {@code artboard} is a tile.
+	 */
+	public boolean isTile(Artboard artboard) {
+
+		for(int i = 0 ; i < tilesets.size() ; i++) if(tilesets.get(i).contains(artboard)) return true;
+		return false;
+
+	}
+
+	/**
+	 * Returns the tile sets loaded from {@code .ctst} files, which levels are built from.
+	 *
+	 * @return The tile library.
+	 */
+	public TileLibrary tileLibrary() {
+
+		return tileLibrary;
+
+	}
+
+	/**
+	 * Returns the artboard that holds the level of {@code artboard}: the artboard itself, or the source of a shallow copy, since copies
+	 * share their source's layers.
+	 *
+	 * @param artboard an artboard
+	 * @return The artboard whose {@link Artboard#levelMap()} applies.
+	 */
+	public Artboard levelArtboard(Artboard artboard) {
+
+		return copier.isCopy(artboard) ? copier.getSourceOf(artboard) : artboard;
+
+	}
+
+	/**
+	 * Adds a placed tile to its layer and draws it, on top of what is there.
+	 *
+	 * @param placement a placement that isn't in its layer
+	 */
+	@RenderThreadOnly public void addTilePlacement(TilePlacement placement) {
+
+		Layer layer = placement.layer();
+		layer.insertPlacement(layer.numberPlacements() , placement);
+		placement.reset(placement.target() , layer);
+
+	}
+
+	/**
+	 * Takes a placed tile out of its layer. Placements above it that overlap it, directly or through each other, are taken out first and
+	 * drawn again after, so what each one keeps of the pixels beneath it stays right.
+	 *
+	 * @param placement a placement in its layer
+	 */
+	@RenderThreadOnly public void removeTilePlacement(TilePlacement placement) {
+
+		Layer layer = placement.layer();
+		int index = layer.indexOfPlacement(placement);
+		ArrayList<TilePlacement> lifted = liftedPlacements;
+		lifted.clear();
+		lifted.add(placement);
+		for(int i = index + 1 , number = layer.numberPlacements() ; i < number ; i++) {
+
+			TilePlacement above = layer.placement(i);
+			for(int j = 0 ; j < lifted.size() ; j++) if(above.overlaps(lifted.get(j))) {
+
+				lifted.add(above);
+				break;
+
+			}
+
+		}
+
+		for(int i = lifted.size() - 1 ; i >= 0 ; i--) {
+
+			TilePlacement x = lifted.get(i);
+			x.withdraw(x.target() , layer);
+			x.forget();
+
+		}
+
+		layer.removePlacement(placement);
+		for(int i = 1 ; i < lifted.size() ; i++) lifted.get(i).reset(lifted.get(i).target() , layer);
+		lifted.clear();
+
+	}
+
+	/**
+	 * Makes an empty level on an artboard.
+	 *
+	 * @param artboard an artboard with no level, which isn't a shallow copy
+	 * @return The level.
+	 */
+	@RenderThreadOnly public LevelMap makeLevel(Artboard artboard) {
+
+		LevelMap level = new LevelMap(this , artboard , artboard.name.hashCode() * 0x9E3779B97F4A7C15L ^ System.nanoTime());
+		artboard.levelMap(level);
+		return level;
+
+	}
+
+	/**
+	 * Returns whether any artboard's level uses a loaded tile set.
+	 *
+	 * @param set a loaded set
+	 * @return Whether a layer of a level has it attached.
+	 */
+	public boolean levelsUse(LoadedTileSet set) {
+
+		boolean[] used = {false};
+		forEachNonShallowCopiedArtboard(artboard -> {
+
+			LevelMap level = artboard.levelMap();
+			if(level == null || used[0]) return;
+			for(TileLayer layer : level.map().layers()) if(layer.slotOf(set) >= 0) used[0] = true;
+
+		});
+
+		return used[0];
+
+	}
+
+	/**
+	 * Records the tile sets {@code artboard} is a tile of, to give to {@link #restoreTileUse} when undoing its removal.
+	 *
+	 * @param artboard an artboard about to be removed
+	 * @return What it is used for.
+	 */
+	public TileUseBackup backupTileUse(Artboard artboard) {
+
+		TileUseBackup backup = new TileUseBackup();
+		for(int i = 0 ; i < tilesets.size() ; i++) {
+
+			TileSet set = tilesets.get(i);
+			if(set.contains(artboard)) backup.sets.add(new TileUseBackup.SetBackup(set , set.snapshot()));
+
+		}
+
+		return backup;
+
+	}
+
+	/**
+	 * Puts an artboard back in the tile sets it was a tile of, after undoing its removal.
+	 *
+	 * @param artboard the artboard
+	 * @param backup what {@link #backupTileUse} gave before the removal
+	 */
+	@RenderThreadOnly public void restoreTileUse(Artboard artboard , TileUseBackup backup) {
+
+		for(TileUseBackup.SetBackup x : backup.sets) x.set().restore(x.snapshot());
+
+	}
+
+	/**
+	 * Takes {@code artboard} out of the tile sets it is a tile of, because it is leaving the project.
+	 */
+	private void forgetTileUse(Artboard artboard) {
+
+		if(artboard.isShallowCopy()) return;
+
+		for(int i = 0 ; i < tilesets.size() ; i++) {
+
+			TileSet set = tilesets.get(i);
+			for(int j = set.numberTiles() - 1 ; j >= 0 ; j--) if(set.tile(j).board() == artboard) {
+
+				EnvironmentTile tile = set.tile(j);
+				set.removeTile(tile);
+				set.withoutTile(tile.id());
+
+			}
+
+		}
+
+	}
+
+	/**
+	 * Adds the tile data of a loaded file: the loaded tile sets, the sets authored from artboards, and the levels, which draw their tiles.
+	 * Placed tiles of files from before levels are drawn once from the artboards they showed and left as paint. Names that no longer
+	 * resolve are skipped. Runs once the objects of every artboard are drawn.
+	 */
+	@RenderThreadOnly private void loadTileData(CTSP3File ctsp3) {
+
+		for(TileLibrary.Source source : ctsp3.tileLibrary()) {
+
+			try {
+
+				TileLibrary.Entry entry = tileLibrary.load(this , source);
+				for(String problem : entry.problems()) Logging.syserrln(entry.loaded().set().setId() + ": " + problem);
+
+			} catch(RuntimeException e) {
+
+				Logging.syserrln("A tile set from " + source.sourcePath() + " couldn't be loaded: " + e.getMessage());
+
+			}
+
+		}
+
+		for(CTSP3File.TileSetChunk chunk : ctsp3.tileSets()) {
+
+			TileSet set = new TileSet(chunk.name());
+			set.nextTileId(chunk.nextTileId());
+			set.groups(chunk.groups());
+			set.terrains(chunk.terrains());
+			EnvironmentTile selected = null;
+			for(int i = 0 ; i < chunk.tiles().length ; i++) {
+
+				Artboard artboard = loadedArtboardNamed(chunk.tiles()[i]);
+				if(artboard == null) {
+
+					Logging.syserrln("Tile set " + chunk.name() + " refers to missing artboard " + chunk.tiles()[i]);
+					if(chunk.tileIds()[i] != 0) set.withoutTile(chunk.tileIds()[i]);
+					continue;
+
+				}
+
+				EnvironmentTile tile = new EnvironmentTile(artboard , chunk.tileIds()[i]);
+				set.addTile(tile);
+				if(i == chunk.selected()) selected = tile;
+
+			}
+
+			if(selected != null) set.selectedTile(selected);
+			set.exported(chunk.exportSetId() , chunk.exportFolder() , chunk.exportRevision() , chunk.exportIndexed());
+			tilesets.add(set);
+
+		}
+
+		if(!tilesets.isEmpty()) currentTileSet = tilesets.get(0);
+
+		for(CTSP3File.TilePlacementChunk chunk : ctsp3.tilePlacements()) {
+
+			Artboard target = loadedArtboardNamed(chunk.target()) , source = loadedArtboardNamed(chunk.source());
+			VisualLayer layer = target == null ? null : target.getVisualLayer(chunk.layer());
+			if(layer == null || source == null) {
+
+				Logging.syserrln("A placed tile refers to missing artboard or layer " + chunk.target() + " , " + chunk.layer() + " , " + chunk.source());
+				continue;
+
+			}
+
+			TilePlacement placement = new TilePlacement(new TilePixels.OfArtboard(source) , target , layer , chunk.leftX() , chunk.bottomY());
+			addTilePlacement(placement);
+			layer.removePlacement(placement);
+			placement.detached(true);
+
+		}
+
+		for(CTSP3File.LevelChunk chunk : ctsp3.levels()) {
+
+			Artboard artboard = loadedArtboardNamed(chunk.artboard());
+			if(artboard == null) Logging.syserrln("A level refers to missing artboard " + chunk.artboard());
+			else artboard.levelMap(LevelMap.load(this , artboard , chunk.level()));
+
+		}
+
+	}
+
+	/**
+	 * Returns the artboard with the given name, or {@code null}. Shallow copies share their source's name, so this gives the source.
+	 */
+	private Artboard loadedArtboardNamed(String name) {
+
+		synchronized(allArtboards) {
+
+			for(Artboard x : allArtboards) if(x.name.equals(name)) return copier.isCopy(x) ? copier.getSourceOf(x) : x;
+
+		}
+
+		return null;
+
+	}
+	
  	@RenderThreadOnly @Override public void shutDown() {
 
  		if(isFreed()) return;
  		
-		forEachArtboard(Artboard::shutDown);		
-		vectorTextBoxes.forEach(VectorText::shutDown);
+		forEachArtboard(Artboard::shutDown);
+		if(paletteSet != null) paletteSet.shutDown();
+		nonVisualSchema.layerTypes().forEach(NonVisualLayerPrototype::shutDown);
+		deletedLayerTypes.forEach(NonVisualLayerPrototype::shutDown);
+		textNotes.forEach(TextNote::shutDown);
+		tilesets.clear();
+		currentTileSet = null;
+		tileLibrary.shutDown();
+		liftedPlacements.clear();
 		isFreed.set(true);
 		
 	}

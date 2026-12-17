@@ -19,21 +19,13 @@ import static org.lwjgl.system.MemoryUtil.memAlloc;
 import java.nio.ByteBuffer;
 import java.util.Objects;
 
-import org.joml.AxisAngle4f;
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.engine.CSSSCamera;
-import cs.csss.engine.Position;
 import cs.csss.engine.TransformPosition;
-import cs.csss.project.Artboard;
 import cs.csss.project.ArtboardPalette;
-import cs.csss.project.CSSSProject;
 import cs.csss.project.CSSSShader;
 import cs.csss.project.IndexTexture;
 import cs.csss.project.Layer;
 import cs.csss.project.LayerPixel;
-import cs.csss.project.NonVisualLayer;
-import cs.csss.project.VisualLayer;
-import cs.csss.project.io.ImageGrabber;
 import sc.core.SCShutDown;
 import sc.core.graphics.SCOrthographicCamera;
 import sc.core.graphics.SCTexture;
@@ -136,32 +128,26 @@ public class SelectionAreaRender implements SCShutDown {
 		
 	}
 	
-	/**
-	 * Draws the VAO of this object.
-	 */
-	@RenderThreadOnly public void drawDirect() {
-		
-		vao.activate();
-		vao.draw();
-					
-	}
-	
 	@RenderThreadOnly public void draw() {
 		
 		vao.activate();
 		texture.activate();
-		
-		
-		palette.hideCheckeredBackground();
+
+		//drawn the way the artboard draws it. A nonvisual layer's palette holds its values, which aren't colors, so its display palette is
+		//drawn instead; the background cells of that are always transparent, and showing the checkered background would make them opaque
+		ArtboardPalette displayed = palette.displayed();
+		boolean checkered = !palette.hasDisplayPalette();
+
+		if(checkered) displayed.hideCheckeredBackground();
 		shader.updatePassVariables(camera.projection() , camera.viewTranslation() , positions.translation);
-		
-		shader.updateTextures(palette, texture);
+
+		shader.updateTextures(displayed , texture);
 		shader.activate();
-		
+
 		vao.draw();
-		
-		palette.showCheckeredBackground();
-		
+
+		if(checkered) displayed.showCheckeredBackground();
+
 	}
 	
 	/**
@@ -178,95 +164,6 @@ public class SelectionAreaRender implements SCShutDown {
 	}
 
 	/**
-	 * Hides the pixels from the selected region from the artboard to give the illusion they have been picked up.
-	 * 
-	 * @param current the current artboard
-	 */
-	@RenderThreadOnly public void removeSectionFromArtboard(Artboard current , int leftX , int bottomY) {
-	
-		//remove the section of the artboard that we selected
-		
-		int[] indices = current.worldToPixelIndices(leftX , bottomY);
-
-		int operationalWidth = width;
-		int operationalHeight = height;
-		if(indices[0] < 0) {
-			
-			// the right of the render is left of the left of the artboard, just return
-			if(indices[0] + width < 0) return;		
-			indices[0] = 0;
-			
-		}
-
-		if(indices[1] < 0) {
-			
-			// the top of the render is below the bottom of the artboard
-			if(indices[1] + height < 0) return;
-			indices[1] = 0;
-			
-		}
-
-		if(indices[0] + width > current.width()) {
-			
-			//the left of the render is past the right of the artboard
-			if(indices[0] >= current.width()) return;
-			operationalWidth -= (indices[0] + width) - current.width();
-			
-		}
-		
-		if(indices[1] + height > current.height()) {
-		
-			//the bottom of the render is above the top of the artboard
-			if(indices[1] >= current.height()) return;
-			operationalHeight -= (indices[1] + height) - current.height();
-			
-		}
-		
-		int maxRow = indices[1] + operationalHeight;
-		int maxCol = indices[0] + operationalWidth;
-		
-		Layer active = current.activeLayer();
-		active.remove(indices[0], indices[1] , operationalWidth , operationalHeight);
-		//whatever is beneath the removed pixels shows through, blended as usual
-		current.refreshImage(indices[0], indices[1] , operationalWidth , operationalHeight);
-		
-	}
-	
-	/**
-	 * Rotates this render.
-	 * 
-	 * @param degrees degrees to rotate
-	 */
-	public void rotate(float degrees) {
-		
-		positions.translation.rotate((float)Math.toRadians(degrees) , 0f , 0f , 1.0f);
-		
-		
-	}
-	
-	/**
-	 * Returns the rotation angle in radians this render has been rotated.
-	 * 
-	 * @return Rotation angle in radians this object has been rotated.
-	 */
-	public float rotationAngle() {
-		
-		AxisAngle4f angle = new AxisAngle4f();
-		positions.translation.getRotation(angle);		
-		return angle.angle;
-		
-	}
-	
-	/**
-	 * Undoes the rotation transformation of this render.
-	 */
-	public void resetRotation() {
-		
-		rotate(-rotationAngle());
-		
-	}
-	
-	/**
 	 * Gets this render's texture.
 	 * 
 	 * @return Texture of this render.
@@ -274,67 +171,6 @@ public class SelectionAreaRender implements SCShutDown {
 	public SCTexture texture() {
 		
 		return texture;
-		
-	}
-	
-	/**
-	 * Draws this render with this given parameters.
-	 * 
-	 * @param camera camera to render with
-	 * @param shader  shader to render with
-	 * @param swapBuffers callback for swapping buffers after draw, or {@code null} if buffer swap should occur after drawing
-	 */
-	@RenderThreadOnly public void draw(SCOrthographicCamera camera , CSSSShader shader , Runnable swapBuffers) {
-
-		shader.updatePassVariables(camera.projection() , camera.viewTranslation() , positions.translation);
-		shader.updateTextures(null, texture);
-		shader.activate();
-		drawDirect();
-
-		if(swapBuffers != null) swapBuffers.run();
-		
-	}
-	
-	/**
-	 * Draws this render and returns a downloaded {@link cs.csss.annotation.FreeAfterUse @FreeAfterUse} buffer from a custom framebuffer to 
-	 * which this render was drawn.
-	 * 
-	 * @param swapBuffers callback for swapping buffers, must not be null
-	 * @param width width of the region to draw
-	 * @param height height of the region to draw
-	 * @param midX x coordinate where a camera should center on 
-	 * @param midY y coordinate where a camera should center on
-	 * @return {@code @FreeAfterUse ByteBuffer} containing the downloaded result of the render. A pixel of {@code (0 , 0)} notates a pixel
-	 * 		   the underlying source texture does not modify; its a background pixel.
-	 */
-	@RenderThreadOnly public ByteBuffer renderAndDownload(Runnable swapBuffers , int width , int height , float midX , float midY) {
-		
-		ImageGrabber grabber = new ImageGrabber(
-			null , 
-			null , 
-			() -> draw(CSSSCamera.centeredCamera(width, height, midX, midY) , CSSSProject.theTextureShader() , swapBuffers) , 
-			width , 
-			height
-		);
-		
-		return grabber.renderImage(); 
-		
-	}
-
-	/**
-	 * Draws this render and returns a downloaded {@link cs.csss.annotation.FreeAfterUse @FreeAfterUse} buffer from a custom framebuffer to
-	 * which this render was drawn.
-	 * 
-	 * @param swapBuffers callback for swapping buffers, must not be null
-	 * @param width width of the region to draw
-	 * @param height height of the region to draw
-	 * @param position object whose midpoint is used for centering the camera
-	 * @return {@code @FreeAfterUse ByteBuffer} containing the downloaded result of the render. A pixel of {@code (0 , 0)} notates a pixel
-	 * 		   the underlying source texture does not modify; its a background pixel.
-	 */
-	@RenderThreadOnly public ByteBuffer renderAndDownload(Runnable swapBuffers , int width , int height , Position position) {
-		
-		return renderAndDownload(swapBuffers , width , height , position.midX() , position.midY()); 
 		
 	}
 	

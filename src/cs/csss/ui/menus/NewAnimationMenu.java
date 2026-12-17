@@ -1,6 +1,5 @@
 package cs.csss.ui.menus;
 
-import cs.csss.engine.Engine;
 import static sc.core.ui.SCUIConstants.*;
 
 import static org.lwjgl.nuklear.Nuklear.nk_layout_row_dynamic;
@@ -12,7 +11,6 @@ import org.lwjgl.system.MemoryStack;
 import cs.csss.project.CSSSProject;
 import sc.core.ui.SCElements.SCUI.SCDynamicRow;
 import sc.core.ui.SCElements.SCUI.SCLayout.SCTextEditor;
-import sc.core.ui.SCElements.SCUserInterface;
 import sc.core.ui.SCNuklear;
 
 /**
@@ -26,7 +24,6 @@ public class NewAnimationMenu extends Dialogue {
 	private String animationName;
 	
 	private final SCTextEditor textInput;
-	private final SCUserInterface ui;
 	private final Runnable finish;
 			
 	/**
@@ -37,16 +34,12 @@ public class NewAnimationMenu extends Dialogue {
 	 */
 	public NewAnimationMenu(CSSSProject currentProject , SCNuklear nuklear) {
 
-		ui = new SCUserInterface(nuklear, "New Animation" , 0.5f - (.33f / 2) , .5f - (.12f / 2) , .33f , .12f);
-		ui.flags |= UI_TITLED|UI_BORDERED;
+		super(nuklear , "New Animation");
 		
 		finish = () -> { 
 			
-			nuklear.removeUserInterface(ui);
-			//deferred because this may run during the UI's own layout, which would then touch freed elements
-			Engine.THE_TEMPORAL.onTrue(() -> true , ui::shutDown);
+			closeDialogue();
 			isFinished = true;
-			super.onFinish();
 			
 		};
 	

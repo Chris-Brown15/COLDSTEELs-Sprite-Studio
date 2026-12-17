@@ -1,35 +1,43 @@
 package cs.csss.project.io;
 
-import static org.lwjgl.opengl.GL11.GL_RGBA;
-import static org.lwjgl.opengl.GL11.GL_COLOR_CLEAR_VALUE;
-import static org.lwjgl.opengl.GL11C.glClearColor;
-import static org.lwjgl.opengl.GL11C.glViewport;
-import static org.lwjgl.opengl.GL11C.glGetFloatv;
-import static org.lwjgl.system.MemoryUtil.memFree;
 import static cs.csss.utils.NumberUtils.nearestGreaterOrEqualPowerOfTwo;
+import static org.lwjgl.opengl.GL11.GL_COLOR_CLEAR_VALUE;
+import static org.lwjgl.opengl.GL11.GL_RGBA;
+import static org.lwjgl.opengl.GL11C.glClearColor;
+import static org.lwjgl.opengl.GL11C.glGetFloatv;
+import static org.lwjgl.opengl.GL11C.glViewport;
+import static org.lwjgl.system.MemoryUtil.memFree;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 import cs.csss.annotation.RenderThreadOnly;
+import cs.csss.engine.CSSSRenderer;
 import cs.csss.engine.Engine;
 import cs.csss.engine.Logging;
+import cs.csss.project.Artboard;
 import cs.csss.project.ArtboardPalette;
 import cs.csss.project.CSSSProject;
 import cs.csss.project.CSSSShader;
-import cs.csss.project.Layer;
+import cs.csss.project.PaletteSet;
+import cs.csss.project.TextNote;
+import cs.csss.project.nvq.NVQBuilder;
 import cs.csss.utils.ByteBufferUtils;
+import net.steelsoftworks.nvq.DocumentWriter;
 import sc.core.graphics.SCFramebuffer;
-import cs.csss.engine.CSSSRenderer;
 import sc.core.graphics.SCOrthographicCamera;
 import sc.core.graphics.SCRenderBuffer;
 import sc.core.graphics.nanovg.SCNanoVG;
@@ -129,7 +137,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		exportPalettes ,
 		exportHiddenLayers ,		
 		hideCheckeredBackground ,
-		exportNonVisualLayers ,
+		exportNVQ ,
 		exportAnimations ,
 		exportColor;
 	
@@ -140,7 +148,13 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 	private final SCNanoVG nanoVG;
 	
 	private Vector4f previousClearColor = new Vector4f();
-	
+
+	//text notes belong in the visual image only, not in nonvisual layer images
+	private boolean renderTextNotes = false;
+
+	//the palettes are written on the thread pool; the editor doesn't wait for them, but the command line mode does
+	private volatile Future<?> paletteExport = null;
+
 	/**
 	 * Creates a project exporter which will export a project by the given parameters.
 	 * 
@@ -155,7 +169,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 	 * @param exportPalettes if {@code true}, the palettes will be exported alongside images
 	 * @param exportHiddenLayers if {@code true}, layers that are currently hidden will also be exported
 	 * @param hideCheckeredBackground if {@code true}, the checkered backgrounds will be hidden where possible.
-	 * @param exportNonVisualLayers if {@code true}, nonvisual layers will be exported alongside other exported files
+	 * @param exportNVQ if {@code true}, the nonvisual data is exported as an NVQ document whose atlas places each frame in the image
 	 * @param powerOfTwoSizes if {@code true}, the width and height of the exported project will be powers of two
 	 * @param exportAsColor if {@code true}, the resulting image is colors, not indices
 	 * @param exportAnimations if {@code true}, the animations of the project will be exported as {@code .ctsa} files
@@ -174,7 +188,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		boolean exportPalettes , 
 		boolean exportHiddenLayers , 
 		boolean hideCheckeredBackground , 
-		boolean exportNonVisualLayers ,
+		boolean exportNVQ ,
 		boolean powerOfTwoSizes ,
 		boolean exportAsColor ,
 		boolean exportAnimations
@@ -188,7 +202,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		this.exportPalettes = exportPalettes;
 		this.exportHiddenLayers = exportHiddenLayers;
 		this.hideCheckeredBackground = hideCheckeredBackground;
-		this.exportNonVisualLayers = exportNonVisualLayers;
+		this.exportNVQ = exportNVQ;
 		this.visualChannels = project.channelsPerPixel();
 		this.exportColor = exportAsColor;
 		
@@ -213,7 +227,8 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 			
 		}).get();
 			
-		ProjectSizeAndPositions exportInfo = project.getProjectSizeAndPositions();
+		//the image also covers text notes outside of every artboard
+		ProjectSizeAndPositions exportInfo = project.getExportBounds();
 
 		if(powerOfTwoSizes) { 
 			
@@ -250,7 +265,8 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		prepareForExport();
 		
 		exportVisual();
-		if(exportNonVisualLayers) exportNonVisualLayers();
+		//before restoreFromExport, which arranges the artboards again, so the atlas has the positions the image was rendered with
+		if(exportNVQ) exportNVQ();
 		if(exportPalettes) exportPalettes();
 		if(exportAnimations) exportAnimations();
 		
@@ -258,12 +274,26 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		
 	}
 	
+	/**
+	 * Waits until the palette images are written, which {@link #export()} leaves to another thread. The editor doesn't wait for them; the
+	 * command line mode does, so it knows every file is written before it reports the export done.
+	 *
+	 * @throws InterruptedException if the waiting thread is interrupted.
+	 * @throws ExecutionException if writing a palette threw.
+	 */
+	public void awaitPalettes() throws InterruptedException , ExecutionException {
+
+		Future<?> palettes = paletteExport;
+		if(palettes != null) palettes.get();
+
+	}
+
 	private void prepareForExport() {
 		
 		if((hideCheckeredBackground)) renderer.post(() -> {
 			
-			project.visualPalette().hideCheckeredBackground();
-			if(exportNonVisualLayers) project.forEachNonVisualPalette(ArtboardPalette::hideCheckeredBackground);
+			//images are drawn with whichever visual palette is shown, so every one hides it
+			for(PaletteSet.Entry x : project.paletteSet().entries()) x.palette().hideCheckeredBackground();
 			
 		});
 		
@@ -274,6 +304,7 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		renderer.post(() -> {
 			
 			project.forEachPalette(ArtboardPalette::showCheckeredBackground);
+			for(PaletteSet.Entry x : project.paletteSet().entries()) x.palette().showCheckeredBackground();
 			framebuffer.shutDown();
 			SCFramebuffer.deactivate();
 			
@@ -307,8 +338,21 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 					
 				}));
 				
-				//resulting data
-				return imager.renderImage();
+				//when exporting indices, notes are drawn as lookups like the artboards are
+				if(!exportColor) for(TextNote x : project.textNotes()) x.beginExportingLookups(project.visualPalette());
+				renderTextNotes = true;
+
+				try {
+
+					//resulting data
+					return imager.renderImage();
+
+				} finally {
+
+					renderTextNotes = false;
+					if(!exportColor) project.textNotes().forEach(TextNote::endExportingLookups);
+
+				}
 				
 			}).get();
 			
@@ -328,48 +372,6 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 
 	}
 
-	private void exportNonVisualLayers() {
-		
-		project.forEachNonVisualLayerPrototype(prototype -> {
-			
-			ByteBuffer download;
-			try {
-				
-				download = renderer.make(() -> {
-								
-					//set each artboard to show the current nonvisual layer
-					project.forEachNonShallowCopiedArtboard(artboard -> {
-						
-						artboard.setToCheckeredBackground();
-						
-						Layer thisLayer = artboard.getLayer(prototype.name());
-						artboard.setActiveLayer(thisLayer);
-						thisLayer.show(artboard);
-						
-					});
-				
-					return imager.renderImage();
-				
-				}).get();
-				
-			} catch (InterruptedException e) {
-
-				e.printStackTrace();
-				return;
-				
-			} catch (ExecutionException e) {
-
-				e.printStackTrace();
-				return;
-				
-			}
-			
-			exportDownload(exportName + " " + prototype.name() , download , exportColor ? prototype.sizeBytes() : 2);
-			
-		});
-		
-	}
-	
 	/**
 	 * Exports a single downloaded frame. 
 	 * 
@@ -410,17 +412,20 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 	 * Exports palettes if the user selects the check box for it.
 	 */
 	private void exportPalettes() {
-		
-		Engine.THE_THREADS.submit(() -> {
+
+		paletteExport = Engine.THE_THREADS.submit(() -> {
 			
 			for(ExportCallbackAndName x : exporters) {
 				
 				exportPalette(project.visualPalette() , x , exportFolderPath , " Visual Palette");
-				exportPalette(project.getNonVisualPaletteBySize(1) , x , exportFolderPath , " Nonvisual Palette 1");
-				exportPalette(project.getNonVisualPaletteBySize(2) , x , exportFolderPath , " Nonvisual Palette 2");
-				exportPalette(project.getNonVisualPaletteBySize(3) , x , exportFolderPath , " Nonvisual Palette 3");
-				exportPalette(project.getNonVisualPaletteBySize(4) , x , exportFolderPath , " Nonvisual Palette 4");
-								 
+				//variant palettes share the primary's cells, so each is exported to swap in for it
+				List<PaletteSet.Entry> entries = project.paletteSet().entries();
+				for(int i = 1 ; i < entries.size() ; i++) {
+
+					exportPalette(entries.get(i).palette() , x , exportFolderPath , " Visual Palette " + entries.get(i).name());
+
+				}
+
 			}
 			
 		});
@@ -450,7 +455,8 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		
 		project.forEachAnimation(animation -> {
 			
-			CTSAFile ctsaFile = new CTSAFile(animation , project);
+			//UVs are fractions of the exported image, which can be bigger than the artboards (text notes, power of two sizes)
+			CTSAFile ctsaFile = new CTSAFile(animation , imageBounds());
 			try {
 				
 				ctsaFile.write(exportFolderPath);
@@ -465,16 +471,99 @@ import sc.core.graphics.nanovg.SCNanoVGFrame;
 		
 	}
 
+	/**
+	 * Writes the project's nonvisual data as {@code <exportName>.nvq}: every artboard that isn't a shallow copy as a frame, the animations
+	 * with durations in whole milliseconds, an atlas placing each frame's art in the exported image, and the producer.
+	 */
+	private void exportNVQ() {
+
+		try {
+
+			byte[] document = nvqDocument(project , exportName , exporters , imageBounds());
+			Files.write(Paths.get(exportFolderPath + exportName + ".nvq") , document);
+
+		} catch(IOException | RuntimeException e) {
+
+			e.printStackTrace();
+
+		}
+
+	}
+
+	/**
+	 * Builds the NVQ document an export writes. Frames are placed in the atlas image by their artboards' positions in the exported image,
+	 * which is written with its top row first; a shallow copy's frame is placed where its source is.
+	 *
+	 * @param project the project being exported
+	 * @param exportName name of the exported files
+	 * @param exporters the image formats being exported; the atlas names the PNG if there is one, otherwise the first
+	 * @param bounds the world area the exported image covers
+	 * @return The document's bytes.
+	 */
+	public static byte[] nvqDocument(CSSSProject project , String exportName , List<ExportCallbackAndName> exporters , ProjectSizeAndPositions bounds) {
+
+		NVQBuilder builder = new NVQBuilder(project);
+		builder.addAnimations();
+		DocumentWriter writer = builder.writer();
+
+		if(!exporters.isEmpty()) {
+
+			String extension = exporters.get(0).extension();
+			for(ExportCallbackAndName x : exporters) if(x.extension().equals(ExportFileTypes.PNG.ending)) extension = x.extension();
+
+			int width = Math.round(bounds.width()) , height = Math.round(bounds.height());
+			int image = writer.addAtlasImage(exportName + extension , width , height);
+			List<Artboard> frames = builder.frameArtboards();
+			for(int frame = 0 ; frame < frames.size() ; frame++) {
+
+				Artboard artboard = frames.get(frame);
+				int left = Math.round(artboard.leftX() - bounds.leftmostX());
+				int top = height - Math.round(artboard.topY() - bounds.lowermostY());
+				boolean inside = left >= 0 && top >= 0 && left + artboard.width() <= width && top + artboard.height() <= height;
+				if(inside && artboard.width() > 0 && artboard.height() > 0) writer.placeInAtlas(frame , image , left , top);
+
+			}
+
+		}
+
+		writer.putMetadata("producer" , NVQBuilder.PRODUCER);
+		return writer.write();
+
+	}
+
+	/**
+	 * Returns the world area the exported image covers.
+	 */
+	private ProjectSizeAndPositions imageBounds() {
+
+		float left = exportMidX - exportWidth / 2f , bottom = exportMidY - exportHeight / 2f;
+		return new ProjectSizeAndPositions(
+			left ,
+			left + exportWidth ,
+			bottom ,
+			bottom + exportHeight ,
+			exportWidth ,
+			exportHeight ,
+			exportMidX ,
+			exportMidY
+		);
+
+	}
+
 	private void render() {
-	
-		SCOrthographicCamera camera = new SCOrthographicCamera(exportWidth / 2 , exportHeight / 2);
+
+		SCOrthographicCamera camera = new SCOrthographicCamera(Math.max(1 , exportWidth / 2) , Math.max(1 , exportHeight / 2));
+		//the camera takes whole half sizes, which drops a pixel from odd sizes and squeezes the image, so the projection is set exactly
+		camera.projection().setOrtho(-exportWidth / 2f , exportWidth / 2f , -exportHeight / 2f , exportHeight / 2f , -10 , 10);
 		camera.translate(-exportMidX, -exportMidY , 0);
 		CSSSShader shader = exportColor ? CSSSProject.thePaletteShader() : CSSSProject.theTextureShader();
 		shader.updatePassVariables(camera.projection(), camera.viewTranslation());
 
-		try(SCNanoVGFrame frame = nanoVG.getFrame()) {
+		try(SCNanoVGFrame _ = nanoVG.getFrame()) {
 			
-			project.renderEverything(shader , frame);
+			//only the art: unrasterized shapes are left out
+			project.renderAllArtboardsForExport(shader);
+			if(renderTextNotes) project.renderTextNotes(camera.projection() , camera.viewTranslation());
 		
 		}
 		

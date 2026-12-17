@@ -1,631 +1,559 @@
-/**
- * 
- */
 package cs.csss.editor.shape;
 
-import static org.lwjgl.opengl.GL30C.GL_TEXTURE_2D;
-import static org.lwjgl.opengl.GL30C.GL_RGBA;
-import static sc.core.graphics.SCRendererConstants.*;
-import static org.lwjgl.opengl.GL30C.GL_RED;
-import static org.lwjgl.opengl.GL30C.GL_RG;
-import static org.lwjgl.opengl.GL30C.GL_RGB;
-import static org.lwjgl.opengl.GL30C.GL_UNSIGNED_BYTE;
-import static org.lwjgl.opengl.GL30C.glGetTexImage;
-
-import static org.lwjgl.system.MemoryUtil.memAlloc;
-import static org.lwjgl.system.MemoryUtil.memFree;
-
-import java.nio.ByteBuffer;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.joml.Vector3f;
-import cs.csss.annotation.FreeAfterUse;
 import cs.csss.annotation.RenderThreadOnly;
-import cs.csss.editor.Rasterizable;
+import cs.csss.editor.LiveObject;
+import cs.csss.editor.LivePixels;
 import cs.csss.engine.ChannelBuffer;
 import cs.csss.engine.ColorPixel;
 import cs.csss.engine.LookupPixel;
 import cs.csss.project.Artboard;
-import cs.csss.project.ArtboardPalette;
-import cs.csss.project.CSSSProject;
-import cs.csss.project.TextureShader;
-import cs.csss.project.utils.Artboards;
-import cs.csss.utils.ByteBufferUtils.CorrectedResult;
-import sc.core.binary.SCGraphic;
-import sc.core.graphics.SCOrthographicCamera;
-import sc.core.graphics.SCTexture;
-import sc.core.graphics.SCVAO;
-import sc.core.graphics.utils.SCVertexBufferBuilder;
+import cs.csss.project.Layer;
 
 /**
- * Base class for all shapes, providing basic behavior and common variables to all shapes.
+ * Base class for shapes. A shape fills a box of pixels of its artboard, given by its left and bottom indices and its width and height, and
+ * draws itself into its layer's pixels, see {@link LiveObject}. Its border is drawn in its border color, and its inside in its fill color if
+ * it is filled.
  */
-public abstract class Shape extends Rasterizable {
+public abstract class Shape extends LiveObject {
 
 	/**
-	 * Converts a channels per pixel value into a value for shapes. Shapes must have a transparency, so if the given channels does not 
-	 * indicate a transparency, it is converted so the result is the same color format, but with transparency. 
-	 * 
-	 * @param channels a number of channels per pixel
-	 * @return Number of channels per pixel that allows for transparency.
-	 * @throws IllegalArgumentException if {@code channels} is invalid as a channels per pixel. 
+	 * Returns the number of channels a shape uses for a layer of {@code channels} channels: colors with no alpha get one.
+	 *
+	 * @param channels channels per pixel of a layer
+	 * @return Channels per pixel for a shape.
+	 * @throws IllegalArgumentException if {@code channels} is not between 1 and 4.
 	 */
 	public static int snapChannelsForShape(int channels) {
 
 		if(channels < 1 || channels > 4) throw new IllegalArgumentException("Channels parameter invalid as a channels per pixel: " + channels);
-		
+
 		if(channels == 1) channels = 2;
 		else if (channels == 3) channels = 4;
-		
+
 		return channels;
-		
+
 	}
-	
+
 	/**
-	 * Sets a destination color propperly from the given source color. Shapes must have transparency, but they can be grayscale or RGB. 
-	 * If a shape is grayscale transparency, the <em>green</em> channel of the shape's border or fill color contains the transparency. 
-	 * This method sets the green value of {@code destinationColor} to the alpha channel value of {@code sourceColor} if 
-	 * {@code channels == 2}, while also setting the remaining values from source to destination.
-	 * 
-	 * @param sourceColor a color to set {@code destinationColor} to 
-	 * @param destinationColor channel buffer to write the values of {@code sourceColor} to
-	 * @param channels number of channels per pixel to interpret {@code destinationColor} as supporting
-	 * @throws IllegalArgumentException if {@code channels} is invalid as a channels per pixel. 
-	 * @throws NullPointerException if either {@code sourceColor} or {@code destinationColor} is <code>null</code>.
+	 * Writes {@code sourceColor} into {@code destinationColor} as a shape of {@code channels} channels stores it: two channel colors keep
+	 * their alpha in green.
+	 *
+	 * @param sourceColor a color
+	 * @param destinationColor where to write it
+	 * @param channels channels per pixel of a shape
 	 */
 	public static void formatColor(ColorPixel sourceColor , ChannelBuffer destinationColor , int channels) {
 
-		if(channels < 1 || channels > 4) { 
-			
+		if(channels < 1 || channels > 4) {
+
 			throw new IllegalArgumentException("Channels parameter invalid as a channels per pixel: " + channels);
-			
+
 		}
-		
+
 		Objects.requireNonNull(sourceColor);
 		Objects.requireNonNull(destinationColor);
-		
-		byte z = (byte)0;		
-		if(channels == 2) destinationColor.set(sourceColor.r(), sourceColor.a(), z, z);		
+
+		byte z = (byte)0;
+		if(channels == 2) destinationColor.set(sourceColor.r(), sourceColor.a(), z, z);
 		else destinationColor.set(sourceColor);
-		
+
 	}
-	
+
 	/**
-	 * Whether this shape should be filled.
+	 * Whether this shape's inside is filled.
 	 */
 	protected boolean fill;
 
 	/**
-	 * Color of the border of the shape and the fill of the shape.
+	 * Colors of this shape's border and inside.
 	 */
 	protected ChannelBuffer borderColor = new ChannelBuffer(), fillColor = new ChannelBuffer();
-	
+
 	/**
-	 * Channels per pixel of colors for this shape.
+	 * Channels per pixel of this shape's colors.
 	 */
 	protected final int channelsPerPixel;
-		
-	/**
-	 * Initializes shape data.
-	 * 
-	 * @param defaultColor default color for this shape
-	 * @param channelsPerPixel number of channels per pixel for colors of this shape
-	 * @param formatColor whether to reformat {@code borderColor} and {@code fillColor} according to the semantics of 
-	 * 					  {@link Shape#formatColor(ColorPixel, ChannelBuffer, int)}
-	 */
-	protected Shape(ColorPixel defaultColor , int channelsPerPixel, boolean formatColor) {
-
-		this(defaultColor, defaultColor, channelsPerPixel, formatColor);
-		
-	}
 
 	/**
-	 * Initializes shape data with given initial colors for fill and border.
-	 * 
-	 * @param borderColor color of the border of the shape
-	 * @param fillColor color of the shape inside the border
-	 * @param channelsPerPixel number of channels per pixel
-	 * @param formatColor whether to reformat {@code borderColor} and {@code fillColor} according to the semantics of 
-	 * 					  {@link Shape#formatColor(ColorPixel, ChannelBuffer, int)}
+	 * The box this shape fills, in artboard pixel indices. Width and height are at least 1.
 	 */
-	protected Shape(ColorPixel borderColor , ColorPixel fillColor , int channelsPerPixel, boolean formatColor) {
-		
+	protected int leftX , bottomY , width , height;
+
+	private boolean hide = false;
+
+	//palette positions of the colors during a draw, null for a color that isn't drawn
+	private LookupPixel drawingBorder , drawingFill;
+	//nullable palette cells drawn with instead of the border and fill colors, in a visual layer
+	private LookupPixel borderCell , fillCell;
+	private LivePixels drawingInto;
+
+	/**
+	 * Creates a shape.
+	 *
+	 * @param leftX left x index of the shape's box
+	 * @param bottomY bottom y index of the shape's box
+	 * @param width width of the box
+	 * @param height height of the box
+	 * @param borderColor color of the border
+	 * @param fillColor color of the inside
+	 * @param channelsPerPixel channels per pixel of the layer the shape is in
+	 * @param fill whether the inside is filled
+	 * @param formatColor whether the colors are given as ordinary colors and should be formatted for this shape's channels
+	 */
+	protected Shape(
+		int leftX ,
+		int bottomY ,
+		int width ,
+		int height ,
+		ColorPixel borderColor ,
+		ColorPixel fillColor ,
+		int channelsPerPixel ,
+		boolean fill ,
+		boolean formatColor
+	) {
+
 		this.channelsPerPixel = snapChannelsForShape(channelsPerPixel);
-		
+		this.fill = fill;
+		bounds(leftX , bottomY , width , height);
+
 		if(formatColor) {
-			
+
 			borderColor(borderColor);
 			fillColor(fillColor);
 
 		} else {
-			
+
 			this.borderColor.set(borderColor);
 			this.fillColor.set(fillColor);
-			
+
 		}
-		
-	}
-	
-	/**
-	 * Resets this shape. The effects of this method are that the currently set state for the shape is made reflected in its graphical 
-	 * representation. Therefore, this method most likely needs to be invoked in the render thread.
-	 */
-	public abstract void reset();
-	
-	/**
-	 * Performs a deep copy of this shape into a new one, returning the result. The resulting shape needs to be {@link #reset()} before
-	 * it is ready to be rendered.
-	 * 
-	 * @param <X> type of the resulting shape
-	 * @return Deep copied shape from this shape.
-	 */
-	public abstract <X extends Shape> X copy(); 
-	
-	/**
-	 * Gets the texture storing this shape as a byte buffer. 
-	 * 
-	 * @param width width of the image
-	 * @param height height of the image 
-	 * @return {@link cs.csss.annotation.FreeAfterUse @FreeAfterUse} ByteBuffer containing the texture image.
-	 */
-	@RenderThreadOnly protected @FreeAfterUse ByteBuffer textureToBuffer(int width , int height) {
-		
-		ByteBuffer destination = memAlloc(width * height * channelsPerPixel);
-		
-		int glFormat = switch(channelsPerPixel) {
-			case 1 -> GL_RED;
-			case 2 -> GL_RG;
-			case 3 -> GL_RGB;
-			case 4 -> GL_RGBA;
-			default -> throw new IllegalArgumentException(channelsPerPixel + " is invalid as a number of channels.");
-		};
-		
-		texture.activate();
-		glGetTexImage(GL_TEXTURE_2D , 0 , glFormat , GL_UNSIGNED_BYTE , destination);
-		texture.deactivate();
 
-		return destination;
-		
-	}
-	
-	/**
-	 * Default implementation for rasterization of a shape.
-	 * 
-	 * @param artboard the artboard to rasterize into
-	 * @param imageWidth the width of the shape/its image
-	 * @param imageHeight the height of the shape/its image 
-	 */
-	protected final void defaultRasterize(Artboard artboard , int imageWidth , int imageHeight) {
-
-		ByteBuffer destination = textureToBuffer(imageWidth, imageHeight);
-		
-		CorrectedResult correct = Artboards.worldCoordinatesToCorrectArtboardCoordinates(
-			artboard, 
-			(int)leftX(), 
-			(int)bottomY(), 
-			imageWidth, 
-			imageHeight
-		);
-		
-		if(correct == null) return;
-
-		LookupPixel[][] region = new LookupPixel[imageHeight][imageWidth];		
-		ChannelBuffer pixelBuffer = new ChannelBuffer();
-		ArtboardPalette palette = artboard.activeLayer().palette();
-		
-		LookupPixel borderColorLookup;
-		LookupPixel fillColorLookup;
-		
-		if(channelsPerPixel == 2) {
-
-			if(fillColor.g() == 0 || !fill) fillColorLookup = null;
-			else fillColorLookup = palette.putOrGetColors(fillColor);
-
-			if(borderColor.g() == 0) borderColorLookup = null;
-			else borderColorLookup = palette.putOrGetColors(borderColor);
-		
-		} else {
-
-			if(fillColor.a() == 0 || !fill) fillColorLookup = null;
-			else fillColorLookup = palette.putOrGetColors(fillColor);
-
-			if(borderColor.a() == 0) borderColorLookup = null;
-			else borderColorLookup = palette.putOrGetColors(borderColor);
-		
-		}
-		
-		for(int row = 0 ; row < imageHeight ; row++) {
-			
-			int rowOffset = row * imageWidth * channelsPerPixel;
-
-			for(int col = 0 ; col < imageWidth ; col++) {
-				
-				int offset = rowOffset + (col * channelsPerPixel);
-							
-				if(channelsPerPixel == 2) {
-					
-					pixelBuffer.set(destination.get(offset) , destination.get(offset + 1) , (byte)0 , (byte)0);
-					if(pixelBuffer.g() == 0) continue;
-					
-				} else {
-					
-					pixelBuffer.set(
-						destination.get(offset) , 
-						destination.get(offset + 1) , 
-						destination.get(offset + 2) , 
-						destination.get(offset + 3)
-					);
-					
-					//skip invisible pixels.          
-					if(pixelBuffer.a() == 0) continue;
-					
-				}
-				
-				if(pixelBuffer.compareTo(borderColor) == 0) region[row][col] = borderColorLookup;
-				else if (pixelBuffer.compareTo(fillColor) == 0) region[row][col] = fillColorLookup;
-				
-			}
-			
-		}
-		
-		memFree(destination);		
-		
-		artboard.putColorsInImage(correct , region);
-		
-		hide(true);
-			
-	}
-	
-	/**
-	 * Rasterizes this shape, storing the result in the given artboard.
-	 * 
-	 * @param target artboard to store the resulting rasterize in.
-	 */
-	public abstract void rasterize(Artboard target);
-
-	/**
-	 * Renders this shape on the GPU.
-	 * 
-	 * @param camera the camera to render with
-	 */
-	@RenderThreadOnly @Override public void render(SCOrthographicCamera camera) {
-		
-		if(hide.get() || vao == null) return;
-		
-		TextureShader textureShader = CSSSProject.theTextureShader();
-		textureShader.updatePassVariables(camera.projection(), camera.viewTranslation() , translation);
-		textureShader.updateTextures(null, texture);
-		textureShader.channels(channels());
-		textureShader.activate();
-		vao.activate();
-		vao.draw();
-	
 	}
 
 	/**
-	 * Called at the end of {@link #reset()} to set of the GPU resources for this shape from the reset graphic. 
-	 * 
-	 * @param graphic graphic for the texture
-	 * @param width width of the graphic
-	 * @param height height of the graphic
+	 * Plots this shape's pixels through {@link #border} and {@link #inside}.
 	 */
-	@RenderThreadOnly protected final void defaultReset(SCGraphic graphic , int width , int height) {
+	@RenderThreadOnly protected abstract void plotShape();
 
-		if(vao != null) vao.shutDown();		
-		if(texture != null) texture.shutDown();
-
-		float midX = midX();
-		float midY = midY();
-		
-		vao = new SCVAO();
-		SCVertexBufferBuilder builder = new SCVertexBufferBuilder(POSITION_2D|UV);
-		builder.dimensions(this.textureWidth = width , this.textureHeight = height);
-
-		vao.initialize(builder.attributes, STREAM_DRAW, builder.get());
-		vao.drawAsElements(6, UINT);
-		
-		texture = new SCTexture(graphic , MIN_FILTER_LINEAR|MAG_FILTER_LINEAR);
-		
-		graphic.shutDown();
-		
-		moveTo(midX , midY);
-		
-	}
-	
 	/**
-	 * Returns whether this shape is filled.
-	 * 
+	 * Creates a copy of this shape, which has not been drawn anywhere yet.
+	 *
+	 * @param <X> type of shape
+	 * @return Copy of this shape.
+	 */
+	public abstract <X extends Shape> X copy();
+
+	@RenderThreadOnly @Override protected final void draw(LivePixels pixels , Layer layer) {
+
+		if(hide) return;
+
+		drawingBorder = cellOr(layer , borderCell , borderColor , channelsPerPixel);
+		drawingFill = fill ? cellOr(layer , fillCell , fillColor , channelsPerPixel) : null;
+		drawingInto = pixels;
+		plotShape();
+		drawingInto = null;
+		drawingBorder = drawingFill = null;
+
+	}
+
+	/**
+	 * Draws a pixel of the border.
+	 *
+	 * @param x x index
+	 * @param y y index
+	 */
+	protected final void border(int x , int y) {
+
+		if(drawingBorder != null) drawingInto.write(x , y , drawingBorder);
+
+	}
+
+	/**
+	 * Draws a pixel of the inside, if this shape is filled. Pixels already drawn as border are kept.
+	 *
+	 * @param x x index
+	 * @param y y index
+	 */
+	protected final void inside(int x , int y) {
+
+		if(drawingFill != null) drawingInto.write(x , y , drawingFill);
+
+	}
+
+	/**
+	 * Returns whether this shape draws its inside.
+	 *
 	 * @return Whether this shape is filled.
 	 */
 	public boolean fill() {
-		
+
 		return fill;
-		
+
 	}
-	
+
 	/**
-	 * Sets whether to fill in this shape, but does not fill it in now. {@link #reset()} must be called for the fill to take effect.
-	 * 
-	 * @param fill whether to fill this shape
-	 * @return {@code this}.
+	 * Sets whether this shape draws its inside. Reset it to see the change.
+	 *
+	 * @param fill whether this shape is filled
 	 */
 	public void fill(boolean fill) {
-		
+
 		this.fill = fill;
-				
+
 	}
-	
+
 	/**
-	 * Toggles whether this shape is filled. Does not immediately make the shape filled, call {@link #reset()} for that.
+	 * Flips whether this shape draws its inside. Reset it to see the change.
 	 */
 	public void toggleFill() {
-		
+
 		fill = !fill;
-		
-	}
-	
-	/**
-	 * Translates this shape {@code (x , y)} world space coordinates.
-	 * 
-	 * @param x x translation amount
-	 * @param y y translation amount
-	 */
-	public void translate(int x, int y) {
-		
-		translation.translate(x, y , 0);
-		
-	}
-	
-	/**
-	 * Moves this shape to the given position in world space.
-	 * 
-	 * @param xPosition x position to move this shape to
-	 * @param yPosition y position to move this shape to 
-	 */
-	public void moveTo(int xPosition, int yPosition) {
 
-		moveTo((float)xPosition , (float)yPosition);
-		
 	}
 
 	/**
-	 * Moves this shape to the given position in world space.
-	 * 
-	 * @param xPosition x position to move this shape to
-	 * @param yPosition y position to move this shape to 
+	 * Sets the box this shape fills. Reset it to see the change.
+	 *
+	 * @param leftX left x index
+	 * @param bottomY bottom y index
+	 * @param width width, made at least 1
+	 * @param height height, made at least 1
 	 */
-	public void moveTo(float xPosition , float yPosition) {
-		
-		Vector3f translationVector = new Vector3f();
-		translation.getTranslation(translationVector);
-		translationVector.negate().add(xPosition , yPosition , 0);
-		translation.translate(translationVector);		
-		
+	public void bounds(int leftX , int bottomY , int width , int height) {
+
+		this.leftX = leftX;
+		this.bottomY = bottomY;
+		this.width = Math.max(1 , width);
+		this.height = Math.max(1 , height);
+
 	}
 
 	/**
-	 * Sets the width only of this shape. Does not {@link #reset()} it.
-	 * 
-	 * @param width width of this shape
-	 * @return {@code this}.
+	 * Moves this shape's box so its bottom left is at the given indices. Reset it to see the change.
+	 *
+	 * @param leftX left x index
+	 * @param bottomY bottom y index
 	 */
-	public abstract Shape shapeWidth(int width);
-	
-	/**
-	 * Sets the height only of this shape. Does not {@link #reset()} it.
-	 * 
-	 * @param height height of this shape
-	 * @return {@code this}.
-	 */
-	public abstract Shape shapeHeight(int height);
-	
-	/**
-	 * Returns the width of the shape.
-	 * 
-	 * @return Width of the shape.
-	 */
-	public abstract int shapeWidth();
-	
-	/**
-	 * Returns the height of the shape.
-	 * 
-	 * @return Height of the shape.
-	 */
-	public abstract int shapeHeight();
-	
-	/**
-	 * Returns the top Y coordinate in world space of this shape.
-	 * 
-	 * @return Top Y coordinate of this shape.
-	 */
-	public float topY() {
-		
-		return midY() + ((float)textureHeight / 2f);
-		
+	public void position(int leftX , int bottomY) {
+
+		this.leftX = leftX;
+		this.bottomY = bottomY;
+
 	}
 
 	/**
-	 * Returns the bottom Y coordinate in world space of this shape.
-	 * 
-	 * @return Bottom Y coordinate of this shape.
+	 * Sets the width and height of this shape's box, keeping its bottom left. Reset it to see the change.
+	 *
+	 * @param width new width
+	 * @param height new height
 	 */
-	public float bottomY() {
-		
-		return midY() - ((float)textureHeight / 2f);
-		
+	public void dimensions(int width , int height) {
+
+		bounds(leftX , bottomY , width , height);
+
 	}
 
 	/**
-	 * Returns the left X coordinate in world space of this shape.
-	 * 
-	 * @return Left X coordinate of this shape.
+	 * Sets the width of this shape's box, keeping its left side. Reset it to see the change.
+	 *
+	 * @param width new width
+	 * @return This shape.
 	 */
-	public float leftX() {
-		
-		return midX() - ((float)textureWidth / 2f);
-		
+	public Shape shapeWidth(int width) {
+
+		this.width = Math.max(1 , width);
+		return this;
+
 	}
 
 	/**
-	 * Returns the right X coordinate in world space of this shape.
-	 * 
-	 * @return Right X coordinate of this shape.
+	 * Sets the height of this shape's box, keeping its bottom. Reset it to see the change.
+	 *
+	 * @param height new height
+	 * @return This shape.
 	 */
-	public float rightX() {
-		
-		return midX() + ((float)textureWidth / 2f);
-		
+	public Shape shapeHeight(int height) {
+
+		this.height = Math.max(1 , height);
+		return this;
+
 	}
 
 	/**
-	 * Returns the X midpoint coordinate in world space of this shape.
-	 * 
-	 * @return X midpoint coordinate of this shape.
+	 * Returns the width of this shape's box.
+	 *
+	 * @return Width in pixels.
+	 */
+	public int shapeWidth() {
+
+		return width;
+
+	}
+
+	/**
+	 * Returns the height of this shape's box.
+	 *
+	 * @return Height in pixels.
+	 */
+	public int shapeHeight() {
+
+		return height;
+
+	}
+
+	/**
+	 * Returns the left x index of this shape's box.
+	 *
+	 * @return Left x index.
+	 */
+	public int leftX() {
+
+		return leftX;
+
+	}
+
+	/**
+	 * Returns the bottom y index of this shape's box.
+	 *
+	 * @return Bottom y index.
+	 */
+	public int bottomY() {
+
+		return bottomY;
+
+	}
+
+	/**
+	 * Returns the x index just right of this shape's box.
+	 *
+	 * @return Left x index plus width.
+	 */
+	public int rightX() {
+
+		return leftX + width;
+
+	}
+
+	/**
+	 * Returns the y index just above this shape's box.
+	 *
+	 * @return Bottom y index plus height.
+	 */
+	public int topY() {
+
+		return bottomY + height;
+
+	}
+
+	/**
+	 * Returns the x coordinate of the middle of this shape's box, in artboard pixels.
+	 *
+	 * @return Middle x coordinate.
 	 */
 	public float midX() {
-		
-		Vector3f translationVector = new Vector3f();
-		translation.getTranslation(translationVector);
-		return translationVector.x();
-		
+
+		return leftX + width / 2f;
+
 	}
 
 	/**
-	 * Returns the Y midpoint coordinate in world space of this shape.
-	 * 
-	 * @return Y midpoint coordinate of this shape.
+	 * Returns the y coordinate of the middle of this shape's box, in artboard pixels.
+	 *
+	 * @return Middle y coordinate.
 	 */
 	public float midY() {
 
-		Vector3f translationVector = new Vector3f();
-		translation.getTranslation(translationVector);
-		return translationVector.y();
-		
+		return bottomY + height / 2f;
+
 	}
 
 	/**
-	 * Returns the color of the border of this shape.
-	 * 
-	 * @return Border color of this shape.
+	 * Returns how far the middle of this shape is from the middle of {@code artboard} along the x axis.
+	 *
+	 * @param artboard the artboard owning this shape
+	 * @return Horizontal offset in pixels.
+	 */
+	public float xOffsetFrom(Artboard artboard) {
+
+		return midX() - artboard.width() / 2f;
+
+	}
+
+	/**
+	 * Returns how far the middle of this shape is from the middle of {@code artboard} along the y axis.
+	 *
+	 * @param artboard the artboard owning this shape
+	 * @return Vertical offset in pixels.
+	 */
+	public float yOffsetFrom(Artboard artboard) {
+
+		return midY() - artboard.height() / 2f;
+
+	}
+
+	/**
+	 * Returns whether {@code (x , y)} is inside this shape's box.
+	 *
+	 * @param x x index
+	 * @param y y index
+	 * @return {@code true} if inside.
+	 */
+	public boolean boxContains(int x , int y) {
+
+		return x >= leftX && x < leftX + width && y >= bottomY && y < bottomY + height;
+
+	}
+
+	/**
+	 * Returns the border color.
+	 *
+	 * @return Border color.
 	 */
 	public ColorPixel borderColor() {
-		
+
 		return borderColor;
-		
+
 	}
 
 	/**
-	 * Sets the color of the border of this shape.
-	 * 
-	 * @param borderColor new border color 
+	 * Sets the border color, formatted for this shape's channels. Reset it to see the change.
+	 *
+	 * @param borderColor the border color
 	 */
 	public void borderColor(ColorPixel borderColor) {
-		
+
 		formatColor(borderColor , this.borderColor , channels());
-		
+		borderCell = null;
+
 	}
 
 	/**
-	 * Returns the color of the fill of this shape.
-	 * 
-	 * @return Fill color of this shape.
+	 * Returns the palette cell the border is drawn with instead of the border color, or {@code null}.
+	 *
+	 * @return The border cell.
+	 */
+	public LookupPixel borderCell() {
+
+		return borderCell;
+
+	}
+
+	/**
+	 * Sets the palette cell the border is drawn with instead of the border color in a visual layer, or {@code null} to use the color.
+	 * Reset it to see the change.
+	 *
+	 * @param borderCell {@code @Nullable} lookup of a cell of the project's visual palette
+	 */
+	public void borderCell(LookupPixel borderCell) {
+
+		this.borderCell = borderCell;
+
+	}
+
+	/**
+	 * Returns the palette cell the inside is drawn with instead of the fill color, or {@code null}.
+	 *
+	 * @return The fill cell.
+	 */
+	public LookupPixel fillCell() {
+
+		return fillCell;
+
+	}
+
+	/**
+	 * Sets the palette cell the inside is drawn with instead of the fill color in a visual layer, or {@code null} to use the color. Reset
+	 * it to see the change.
+	 *
+	 * @param fillCell {@code @Nullable} lookup of a cell of the project's visual palette
+	 */
+	public void fillCell(LookupPixel fillCell) {
+
+		this.fillCell = fillCell;
+
+	}
+
+	/**
+	 * Returns the fill color.
+	 *
+	 * @return Fill color.
 	 */
 	public ColorPixel fillColor() {
-		
+
 		return fillColor;
-		
+
 	}
 
 	/**
-	 * Sets the color of the fill of this shape.
-	 * 
-	 * @param fillColor new fill color 
+	 * Sets the fill color, formatted for this shape's channels. Reset it to see the change.
+	 *
+	 * @param fillColor the fill color
 	 */
 	public void fillColor(ColorPixel fillColor) {
-		
+
 		formatColor(fillColor, this.fillColor, channels());
-		
+		fillCell = null;
+
 	}
 
 	/**
-	 * Returns whether this shape is hidden.
-	 * 
+	 * Returns whether this shape is hidden. A hidden shape draws nothing.
+	 *
 	 * @return Whether this shape is hidden.
 	 */
 	public boolean hide() {
-		
-		return hide.get();
-		
+
+		return hide;
+
 	}
 
 	/**
-	 * Sets whether this shape is hidden.
-	 * 
+	 * Sets whether this shape is hidden. Reset it to see the change.
+	 *
 	 * @param hide whether this shape is hidden
 	 */
 	public void hide(boolean hide) {
-		
-		this.hide.set(hide);
-		
+
+		this.hide = hide;
+
 	}
-	
+
 	/**
-	 * Toggles whether this shape is hidden.
+	 * Flips whether this shape is hidden. Reset it to see the change.
 	 */
 	public void toggleHide() {
-		
-		hide.set(!hide.get());
-		
+
+		hide = !hide;
+
 	}
-	
+
 	/**
-	 * Returns the number of channels for this shape. 
-	 * 
-	 * @return Number of channels of this shape.
+	 * Returns the channels per pixel of this shape's colors.
+	 *
+	 * @return Channels per pixel.
 	 */
 	public int channels() {
-		
+
 		return channelsPerPixel;
-		
+
 	}
 
 	/**
-	 * Sets the reference to the hide value to {@code hide}. 
-	 * 
-	 * @param hide an atomic boolean to set this shape's hide value to
-	 * @throws NullPointerException if {@code hide} is <code>null</code>.
+	 * Copies this shape's colors, fill and hidden state into {@code copy}.
+	 *
+	 * @param copy a new shape
 	 */
-	public void setHide(AtomicBoolean hide) {
-		
-		this.hide = Objects.requireNonNull(hide);
-		
+	protected void copyInto(Shape copy) {
+
+		copy.borderColor.set(borderColor);
+		copy.fillColor.set(fillColor);
+		copy.borderCell = borderCell;
+		copy.fillCell = fillCell;
+		copy.fill = fill;
+		copy.hide = hide;
+
 	}
 
-	/**
-	 * Returns the offset in world space this shape is from the horizontal midpoint of {@code artboard}. 
-	 * 
-	 * @param artboard an artboard to get the offset of this shape from
-	 * @return Horizontal offset this shape is from {@code artboard}.
-	 * @throws NullPointerException if {@code artboard} is <code>null</code>.
-	 */
-	public float xOffsetFrom(Artboard artboard) {
-		
-		return midX() - artboard.midX();
-		
-	}
-	
-	/**
-	 * Returns the offset in world space this shape is from the vertical midpoint of {@code artboard}.
-	 * 
-	 * @param artboard an artboard to get the offset of this shape from
-	 * @return Vertical offset this shape is from {@code artboard}.
-	 * @throws NullPointerException if {@code artboard} is <code>null</code>.
-	 */
-	public float yOffsetFrom(Artboard artboard) {
-		
-		return midY() - artboard.midY();
-		
-	}
-	
 }

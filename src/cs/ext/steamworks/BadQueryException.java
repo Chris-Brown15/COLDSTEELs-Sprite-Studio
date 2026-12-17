@@ -21,7 +21,7 @@ public class BadQueryException extends Exception {
 	/**
 	 * Creates a bad query exception. 
 	 *  
-	 * @param message — error message
+	 * @param message â€” error message
 	 */
 	public BadQueryException(String message) {
 
@@ -32,7 +32,7 @@ public class BadQueryException extends Exception {
 	/**
 	 * Creates a bad query exception. 
 	 *  
-	 * @param cause — external cause for the error
+	 * @param cause â€” external cause for the error
 	 */ 
 	public BadQueryException(Throwable cause) {
 
@@ -43,8 +43,8 @@ public class BadQueryException extends Exception {
 	/**
 	 * Creates a bad query exception. 
 	 *  
-	 * @param message — error message
-	 * @param cause — external cause for the error
+	 * @param message â€” error message
+	 * @param cause â€” external cause for the error
 	 */
 	public BadQueryException(String message, Throwable cause) {
 		super(message, cause);
@@ -54,10 +54,10 @@ public class BadQueryException extends Exception {
 	/**
 	 * Creates a bad query exception. 
 	 *  
-	 * @param message — error message
-	 * @param cause — external cause for the error
-	 * @param enableSuppression — whether to enable suppression for this exception
-	 * @param writableStackTrace — whether the stack trace should be writable
+	 * @param message â€” error message
+	 * @param cause â€” external cause for the error
+	 * @param enableSuppression â€” whether to enable suppression for this exception
+	 * @param writableStackTrace â€” whether the stack trace should be writable
 	 */
 	public BadQueryException(String message, Throwable cause, boolean enableSuppression, boolean writableStackTrace) {
 	

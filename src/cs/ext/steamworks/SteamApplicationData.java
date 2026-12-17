@@ -25,7 +25,7 @@ public final class SteamApplicationData {
 	/**
 	 * Registers needed steam application data with the program.
 	 * 
-	 * @param applicationID — Steam app ID of this program
+	 * @param applicationID â€” Steam app ID of this program
 	 */
 	public static void registerApplicationData(int applicationID) {
 		
@@ -38,7 +38,7 @@ public final class SteamApplicationData {
 	/**
 	 * Creates a text file containing only the Steam app ID, which can stand in for cases when the actual ID cannot be retrieved via Steam client.
 	 * 
-	 * @param appID — Steam app ID of the application
+	 * @param appID â€” Steam app ID of the application
 	 * @throws SteamException if an exception in Steamworks4J occurs.
 	 */
 	public static void create__steam_appid_txt__file(int appID) throws IOException {

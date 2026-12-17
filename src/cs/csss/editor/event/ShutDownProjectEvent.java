@@ -17,7 +17,7 @@ public class ShutDownProjectEvent extends CSSSEvent {
 	 * Creats an event that shuts a project down.
 	 * 
 	 * @param editor the editor
-	 * @param shutThisDown — the project to shut down
+	 * @param shutThisDown â€” the project to shut down
 	 */
 	public ShutDownProjectEvent(Editor editor , CSSSProject shutThisDown) {
 

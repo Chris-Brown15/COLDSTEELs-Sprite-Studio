@@ -38,32 +38,8 @@ public class SelectScriptMenu extends Dialogue {
 		ui = new SCUserInterface(nuklear , "Select a script" , 0.5f - (0.33f / 2) , 0.5f - (0.33f / 2) , 0.33f , 0.33f);
 		ui.flags = UI_TITLED|UI_BORDERED;
 		
-		CSFolder scriptsDir = CSFolder.getRoot("program").getOrCreateSubdirectory("scripts").getOrCreateSubdirectory(scriptDirectory);
-		
-		File scriptsDirFile = scriptsDir.asFile();
-
-		scriptsDir.seekExistingFiles();
-
 		ArrayList<SCRadio> radios = new ArrayList<>();
-		File[] files = scriptsDirFile.listFiles((file , name) -> name.endsWith(".py"));
-		for(File x : files) newRadio(x , radios);
-		
-		ScriptType typeFromDirectoryName = ScriptType.getTypeFromDirectoryName(scriptDirectory);
-		String asTag = typeFromDirectoryName.asTagName();
-		
-		//check with the workshop scripts here
-		//only include an item from the workshop if it does not match a file in the local installation. Prefer to show locally installed versions
-		WorkshopDownloadHelper.forEachDownload(item -> {
-			
-			if(item.hasTag(asTag)) {
-				
-				File script = new File(item.folder()).listFiles((director , name) -> name.endsWith(".py"))[0];
-				for(File x : files) if(x.getName().equals(script.getName())) return;
-				newRadio(script , radios);
-				
-			}			
-			
-		});
+		for(File x : availableScripts(scriptDirectory)) newRadio(x , radios);
 		
 		SCRadio[] radiosArray = new SCRadio[radios.size()];
 		radios.toArray(radiosArray);
@@ -89,6 +65,40 @@ public class SelectScriptMenu extends Dialogue {
 		
 	}
 	
+	/**
+	 * Returns the scripts that can be chosen from {@code scriptDirectory}: the {@code .py} files in {@code program/scripts/<directory>/},
+	 * then the scripts of Steam Workshop items tagged with the directory's script type, except those with the same file name as a local one,
+	 * since locally installed versions are preferred.
+	 *
+	 * @param scriptDirectory name of a script directory, such as {@code "brushes"}
+	 * @return The script files, which may be empty.
+	 */
+	public static List<File> availableScripts(String scriptDirectory) {
+
+		CSFolder scriptsDir = CSFolder.getRoot("program").getOrCreateSubdirectory("scripts").getOrCreateSubdirectory(scriptDirectory);
+		scriptsDir.seekExistingFiles();
+
+		ArrayList<File> scripts = new ArrayList<>();
+		File[] files = scriptsDir.asFile().listFiles((_ , name) -> name.endsWith(".py"));
+		if(files != null) for(File x : files) scripts.add(x);
+
+		String asTag = ScriptType.getTypeFromDirectoryName(scriptDirectory).asTagName();
+		WorkshopDownloadHelper.forEachDownload(item -> {
+
+			if(!item.hasTag(asTag)) return;
+
+			File[] itemScripts = new File(item.folder()).listFiles((_ , name) -> name.endsWith(".py"));
+			if(itemScripts == null || itemScripts.length == 0) return;
+			File script = itemScripts[0];
+			if(files != null) for(File x : files) if(x.getName().equals(script.getName())) return;
+			scripts.add(script);
+
+		});
+
+		return scripts;
+
+	}
+
 	/**
 	 * Returns whether this UI is ready to finish.
 	 * 

@@ -111,7 +111,7 @@ public class CTSS {
 			
 			FileChannel channel = writer.getChannel();
 			
-			try(MemoryStack stack = MemoryStack.stackPush()) {
+			try(MemoryStack _ = MemoryStack.stackPush()) {
 				
 				try {
 					

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite Studio Animations on a Page</title>
+<!-- everything a page needs: one script, then <steels-sprite> tags -->
+<script src="../dist/steels-sprites.iife.js"></script>
+<style>
+	:root { color-scheme: light dark; --bg: #f4f4f2; --fg: #1d1d1f; --muted: #6b6b70; --panel: #ffffff; --line: #d9d9d6; }
+	@media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececee; --muted: #9a9aa0; --panel: #222225; --line: #36363a; } }
+	body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
+	main { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+	h1 { font-size: 20px; margin: 0 0 4px; }
+	h2 { font-size: 15px; margin: 0 0 8px; }
+	p { margin: 0 0 12px; color: var(--muted); }
+	section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+	.row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+	figure { margin: 0; text-align: center; }
+	figcaption { color: var(--muted); font-size: 12px; margin-top: 4px; }
+	pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; margin: 12px 0 0; }
+	button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+	<h1>Sprite Studio animations on a page</h1>
+	<p>Each animation below is one <code>&lt;steels-sprite&gt;</code> tag. They all share one download of the exported image.</p>
+
+	<section>
+		<h2>Scale and speed</h2>
+		<div class="row">
+			<figure><steels-sprite src="axe-spin/Axe Spin 2.ctsa" image="axe-spin/Axe Spin 3.png"></steels-sprite><figcaption>scale 1</figcaption></figure>
+			<figure><steels-sprite src="axe-spin/Axe Spin 2.ctsa" image="axe-spin/Axe Spin 3.png" scale="2"></steels-sprite><figcaption>scale 2</figcaption></figure>
+			<figure><steels-sprite src="axe-spin/Axe Spin 2.ctsa" image="axe-spin/Axe Spin 3.png" scale="2" speed="0.5"></steels-sprite><figcaption>half speed</figcaption></figure>
+		</div>
+		<pre>&lt;script src="steels-sprites.iife.js"&gt;&lt;/script&gt;
+
+&lt;steels-sprite src="Axe Spin 2.ctsa" image="Axe Spin 3.png" scale="2" speed="0.5"&gt;&lt;/steels-sprite&gt;</pre>
+	</section>
+
+	<section>
+		<h2>Play once, from code</h2>
+		<div class="row">
+			<figure><steels-sprite id="once" src="axe-spin/Axe Spin 2.ctsa" image="axe-spin/Axe Spin 3.png" scale="2" loop="false" autoplay="false"></steels-sprite><figcaption id="once-status">waiting</figcaption></figure>
+			<button id="swing">Swing</button>
+		</div>
+		<pre>&lt;steels-sprite id="once" src="Axe Spin 2.ctsa" image="Axe Spin 3.png" loop="false" autoplay="false"&gt;&lt;/steels-sprite&gt;
+
+const axe = document.getElementById("once");
+button.onclick = () =&gt; axe.play();
+axe.addEventListener("end" , () =&gt; console.log("done"));</pre>
+	</section>
+
+	<section>
+		<h2>Attributes</h2>
+		<p>
+			<code>src</code> and <code>image</code> are the exported .ctsa file and image. <code>scale</code> multiplies the size by a whole number.
+			<code>speed</code> scales playback. <code>loop="false"</code> plays once and fires <code>end</code>. <code>autoplay="false"</code> waits for
+			<code>play()</code>. <code>fallback-frame-time</code> gives frames left at Sprite Studio's 0 ms default a length. Sprites pause while
+			scrolled out of view, and wait for <code>play()</code> when the visitor's system asks for reduced motion.
+		</p>
+	</section>
+</main>
+<script>
+	const once = document.getElementById("once");
+	const status = document.getElementById("once-status");
+	document.getElementById("swing").addEventListener("click" , () => { once.play(); status.textContent = "swinging"; });
+	once.addEventListener("end" , () => { status.textContent = "done"; });
+</script>
+</body>
+</html>

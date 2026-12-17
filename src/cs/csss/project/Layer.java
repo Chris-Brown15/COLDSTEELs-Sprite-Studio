@@ -7,6 +7,7 @@ import static org.lwjgl.util.lz4.LZ4.LZ4_compress_default;
 import static org.lwjgl.util.lz4.LZ4.LZ4_decompress_safe;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -14,9 +15,13 @@ import java.util.stream.Stream;
 
 import cs.csss.annotation.FreeAfterUse;
 import cs.csss.annotation.Invalidated;
+import cs.csss.annotation.RenderThreadOnly;
+import cs.csss.editor.LiveObject;
 import cs.csss.editor.line.BezierLine;
+import cs.csss.editor.line.CurveLine;
 import cs.csss.editor.line.Line;
 import cs.csss.editor.line.LinearLine;
+import cs.csss.editor.line.PointLine;
 import cs.csss.editor.shape.Ellipse;
 import cs.csss.editor.shape.Rectangle;
 import cs.csss.editor.shape.Shape;
@@ -84,6 +89,25 @@ public abstract class Layer implements SCShutDown {
 	 * Whether this layer is locked. If so, it cannot be modified.
 	 */
 	protected boolean locked = false;
+
+	/**
+	 * Decides which pixels of a layer may be written, see {@link Layer#writeFilter(WriteFilter)}.
+	 */
+	public interface WriteFilter {
+
+		/**
+		 * Returns whether the pixel at {@code (x , y)} may be put or removed.
+		 *
+		 * @param x x index of a pixel
+		 * @param y y index of a pixel
+		 * @return Whether the pixel may be written.
+		 */
+		boolean canWrite(int x , int y);
+
+	}
+
+	//nullable, refuses writes to some pixels as if they were locked
+	private WriteFilter writeFilter;
 	
 	/**
 	 * Whether this layer is hiding. If so, its modifications are not visible on the owning artboard.
@@ -114,7 +138,10 @@ public abstract class Layer implements SCShutDown {
 	 * Manager for lines in this layer.
 	 */
 	protected volatile LineManager lines = new LineManager();
-	
+
+	//the tiles placed in this layer, oldest first. Only the render thread changes it
+	private final ArrayList<TilePlacement> tilePlacements = new ArrayList<>(0);
+
 	/**
 	 * Constructs a layer with the given name, palette, width and height
 	 * 
@@ -140,9 +167,9 @@ public abstract class Layer implements SCShutDown {
 	 * @param pixel a pixel to add
 	 */
 	public void put(LayerPixel pixel) {
-		
-		if(locked) return;		
-		layerDataStore.put(pixel);		
+
+		if(!canWrite(pixel.textureX , pixel.textureY)) return;
+		layerDataStore.put(pixel);
 
 	}
 	
@@ -156,7 +183,7 @@ public abstract class Layer implements SCShutDown {
 		
 		assert containsModificationTo(xIndex, yIndex) : "This layer does not modify (" + xIndex + ", " + yIndex + ")";
 
-		if(locked) return;
+		if(!canWrite(xIndex , yIndex)) return;
 		layerDataStore.remove(xIndex, yIndex);
 		
 	}
@@ -173,8 +200,44 @@ public abstract class Layer implements SCShutDown {
 	public void remove(int xIndex , int yIndex , int width , int height) {
 
 		if(locked) return;
-		layerDataStore.remove(xIndex, yIndex, width, height);
-		
+		if(writeFilter == null) {
+
+			layerDataStore.remove(xIndex, yIndex, width, height);
+			return;
+
+		}
+
+		for(int y = yIndex ; y < yIndex + height ; y++) for(int x = xIndex ; x < xIndex + width ; x++) {
+
+			if(writeFilter.canWrite(x , y) && layerDataStore.modifiesAtIndex(x , y)) layerDataStore.remove(x , y);
+
+		}
+
+	}
+
+	/**
+	 * Returns whether the pixel at {@code (x , y)} may be put or removed: this layer isn't locked and its write filter, if any, allows it.
+	 *
+	 * @param x x index of a pixel
+	 * @param y y index of a pixel
+	 * @return Whether the pixel may be written.
+	 */
+	public boolean canWrite(int x , int y) {
+
+		return !locked && (writeFilter == null || writeFilter.canWrite(x , y));
+
+	}
+
+	/**
+	 * Sets the filter deciding which pixels of this layer may be written. Pixels it refuses are treated as locked. Objects drawing
+	 * themselves into the layer are not filtered.
+	 *
+	 * @param writeFilter {@code @Nullable} filter, or {@code null} to allow every pixel
+	 */
+	public void writeFilter(WriteFilter writeFilter) {
+
+		this.writeFilter = writeFilter;
+
 	}
 	
 	/**
@@ -201,7 +264,7 @@ public abstract class Layer implements SCShutDown {
 		
 		if(layerDataStore.modifiesAtIndex(xIndex, yIndex)) return true;
 		return lines.lines.stream()
-			.anyMatch(line -> {
+			.anyMatch(_ -> {
 			
 				return false;
 			
@@ -209,6 +272,31 @@ public abstract class Layer implements SCShutDown {
 		
 	}
 	
+	/**
+	 * Puts {@code pixel} in this layer even if it is locked. Only for {@link LiveObject}s, which draw themselves into their layer and must
+	 * be able to take themselves back out; brushes check the lock before changing them.
+	 *
+	 * @param pixel a pixel
+	 */
+	public void putForObject(LayerPixel pixel) {
+
+		layerDataStore.put(pixel);
+
+	}
+
+	/**
+	 * Removes the pixel at {@code (xIndex , yIndex)} even if this layer is locked. Only for {@link LiveObject}s, see
+	 * {@link #putForObject(LayerPixel)}.
+	 *
+	 * @param xIndex x index of a pixel
+	 * @param yIndex y index of a pixel
+	 */
+	public void removeForObject(int xIndex , int yIndex) {
+
+		layerDataStore.remove(xIndex , yIndex);
+
+	}
+
 	/**
 	 * Returns the pixel this layer modifies at {@code (xIndex , yIndex)}, or {@code null} if this layer does not modify that pixel.
 	 * 
@@ -412,8 +500,8 @@ public abstract class Layer implements SCShutDown {
 	 * Creates a new ellipse on this layer.
 	 * 
 	 * @param artboard artboard owning this layer
-	 * @param xRadius the x radius of the ellipse
-	 * @param yRadius the y radius of the ellipse
+	 * @param width width of the ellipse's box
+	 * @param height height of the ellipse's box
 	 * @param borderColor the border color of the ellipse 
 	 * @param fillColor the color of the fill of the ellipse
 	 * @param fill whether to fill the ellipse
@@ -423,15 +511,15 @@ public abstract class Layer implements SCShutDown {
 	 */
 	public Ellipse newEllipse(
 		Artboard artboard, 
-		int xRadius, 
-		int yRadius, 
+		int width, 
+		int height, 
 		ColorPixel borderColor , 
 		ColorPixel fillColor, 
 		boolean fill, 
 		boolean formatColor
 	) {
 		
-		return shapes.newEllipse(artboard, xRadius, yRadius, borderColor , fillColor , palette().channelsPerPixel , fill, formatColor);
+		return shapes.newEllipse(artboard, width, height, borderColor , fillColor , palette().channelsPerPixel , fill, formatColor);
 		
 	}
 	
@@ -607,6 +695,175 @@ public abstract class Layer implements SCShutDown {
 		return lines.newBezierLine(Objects.requireNonNull(color));
 		
 	}
+
+	/**
+	 * Creates and returns a new curve in this layer.
+	 * 
+	 * @param color color of the new curve
+	 * @return Newly created curve.
+	 * @throws NullPointerException if {@code color} is <code>null</code>.
+	 */
+	public CurveLine newCurveLine(ColorPixel color) {
+
+		return lines.newCurveLine(Objects.requireNonNull(color));
+
+	}
+
+	/**
+	 * Returns a stream over the lines of this layer shaped by control points: bezier lines and curves.
+	 *
+	 * @return Stream of point lines.
+	 */
+	public Stream<PointLine> pointLinesStream() {
+
+		return lines.pointLines();
+
+	}
+
+	/**
+	 * Returns an iterator over the lines of this layer shaped by control points: bezier lines and curves.
+	 *
+	 * @return Iterator of point lines.
+	 */
+	public Iterator<PointLine> pointLinesIterator() {
+
+		return lines.pointLines().iterator();
+
+	}
+
+	/**
+	 * Returns the number of shapes in this layer.
+	 *
+	 * @return Number of shapes.
+	 */
+	public int numberShapes() {
+
+		return shapes.size();
+
+	}
+
+	/**
+	 * Returns the shape at {@code index}, in the order shapes were added.
+	 *
+	 * @param index index of a shape
+	 * @return The shape.
+	 */
+	public Shape shape(int index) {
+
+		return shapes.get(index);
+
+	}
+
+	/**
+	 * Returns the number of lines in this layer.
+	 *
+	 * @return Number of lines.
+	 */
+	public int numberLines() {
+
+		return lines.lines.size();
+
+	}
+
+	/**
+	 * Returns the line at {@code index}, in the order lines were added.
+	 *
+	 * @param index index of a line
+	 * @return The line.
+	 */
+	public Line line(int index) {
+
+		return lines.lines.get(index);
+
+	}
+
+	/**
+	 * Returns the number of tiles placed in this layer.
+	 *
+	 * @return Number of placements.
+	 */
+	public int numberPlacements() {
+
+		return tilePlacements.size();
+
+	}
+
+	/**
+	 * Returns a tile placed in this layer. Placements are ordered oldest first, which is also bottom to top.
+	 *
+	 * @param index index of a placement
+	 * @return The placement.
+	 */
+	public TilePlacement placement(int index) {
+
+		return tilePlacements.get(index);
+
+	}
+
+	/**
+	 * Returns the index of a placement in this layer's list.
+	 */
+	int indexOfPlacement(TilePlacement placement) {
+
+		return tilePlacements.indexOf(placement);
+
+	}
+
+	/**
+	 * Adds a placement to this layer's list at {@code index}, without drawing it.
+	 */
+	void insertPlacement(int index , TilePlacement placement) {
+
+		tilePlacements.add(index , placement);
+
+	}
+
+	/**
+	 * Removes a placement from this layer's list, without taking out its pixels, and returns the index it had.
+	 */
+	int removePlacement(TilePlacement placement) {
+
+		int index = tilePlacements.indexOf(placement);
+		tilePlacements.remove(index);
+		return index;
+
+	}
+
+	/**
+	 * Calls {@code callback} on every shape, then every line, then every placed tile, of this layer.
+	 *
+	 * @param callback function to call
+	 */
+	public void forEachObject(Consumer<LiveObject> callback) {
+
+		for(int i = 0 ; i < numberShapes() ; i++) callback.accept(shape(i));
+		for(int i = 0 ; i < numberLines() ; i++) callback.accept(line(i));
+		for(int i = 0 ; i < tilePlacements.size() ; i++) callback.accept(tilePlacements.get(i));
+
+	}
+
+	/**
+	 * Takes every shape and line of this layer out of its pixels, see {@link LiveObject#withdraw(Artboard, Layer)}.
+	 *
+	 * @param artboard the artboard owning this layer
+	 */
+	@RenderThreadOnly public void withdrawObjects(Artboard artboard) {
+
+		forEachObject(object -> object.withdraw(artboard , this));
+
+	}
+
+	/**
+	 * Puts every shape and line of this layer back into its pixels, drawing new ones, see
+	 * {@link LiveObject#reapply(Artboard, Layer)}.
+	 *
+	 * @param artboard the artboard owning this layer
+	 */
+	@RenderThreadOnly public void showObjects(Artboard artboard) {
+
+		forEachObject(object -> object.reapply(artboard , this));
+
+	}
 	
 	/**
 	 * Hides this layer, making all modifications it makes which are currently visible invisible. 
@@ -746,6 +1003,8 @@ public abstract class Layer implements SCShutDown {
 	 */
 	public final @FreeAfterUse ByteBuffer encode() {
 		
+		//the output is no bigger than the input on purpose: data that doesn't compress makes LZ4 return 0, and the caller then saves the
+		//layer uncompressed (see CTSPFile.writeLayerPixelData)
 		//the buffer sizes are based on the fact that layer pixels are 10 bytes, 8 for position, and 2 for lookup
 		ByteBuffer 	
 			buffer = toByteBuffer() ,
@@ -801,8 +1060,9 @@ public abstract class Layer implements SCShutDown {
 	@Override public void shutDown() {
 		
 		if(isFreed()) return;
-		
+
 		shapes.shutDown();
+		tilePlacements.clear();
 		
 	}
 

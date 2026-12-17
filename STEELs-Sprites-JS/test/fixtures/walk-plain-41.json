@@ -1,0 +1,13 @@
+{
+	"imageWidth": 49 ,
+	"imageHeight": 58 ,
+	"version": 2 ,
+	"name": "Walk" ,
+	"leftU": 0.79591835 ,
+	"bottomV": 0.94827586 ,
+	"topV": 1.0 ,
+	"widthU": 0.10204082 ,
+	"frames": [{"time": 250.0 , "updates": 0 , "swapType": 0} , {"time": 0.0 , "updates": 7 , "swapType": 0}] ,
+	"frameRects": [{"x": 39 , "y": 0 , "width": 5 , "height": 3} , {"x": 44 , "y": 0 , "width": 5 , "height": 3}] ,
+	"framePixelValue": "column * 40 + 10 + row from the bottom"
+}

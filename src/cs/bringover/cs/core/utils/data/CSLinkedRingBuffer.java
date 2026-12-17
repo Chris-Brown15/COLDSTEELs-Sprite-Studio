@@ -3,14 +3,15 @@ package cs.bringover.cs.core.utils.data;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import sc.core.utils.SCIntReferencer;
-
 public class CSLinkedRingBuffer <T> {
 
 	public final int capacity;
 	
 	private LRBNode head = null;
 	private LRBNode tail = null;
+
+	//number of nonnull elements, kept up to date by put and get so size() doesn't walk the whole ring
+	private int size = 0;
 		
 	public CSLinkedRingBuffer(final int size) {	
 	
@@ -25,6 +26,8 @@ public class CSLinkedRingBuffer <T> {
 		LRBNode oldTail = tail;
 		T oldVal = oldTail.val;
 		oldTail.val = elem;
+		if(oldVal == null && elem != null) size++;
+		else if(oldVal != null && elem == null) size--;
 	
 		head.prev = oldTail;
 		oldTail.next = head;
@@ -41,6 +44,7 @@ public class CSLinkedRingBuffer <T> {
 		LRBNode oldHead = head;
 		T gotten = oldHead.val;
 		oldHead.val = null;
+		if(gotten != null) size--;
 		
 		head = oldHead.next;
 		tail = oldHead;
@@ -117,15 +121,7 @@ public class CSLinkedRingBuffer <T> {
 	
 	public int size() { 
 		
-		SCIntReferencer size = new SCIntReferencer(0);
-		
-		forEachUnsafe(elem -> {
-			
-			if(elem != null) size.mutate(prev -> prev + 1);
-			
-		});
-		
-		return size.get();
+		return size;
 		
 	}
 	

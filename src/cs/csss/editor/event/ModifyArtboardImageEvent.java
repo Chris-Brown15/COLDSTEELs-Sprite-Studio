@@ -70,9 +70,9 @@ import cs.csss.project.ArtboardPalette;
 		ArtboardPalette palette = artboard.activeLayer().palette();
 		int usedSlotsBefore = usedSlots(palette);
 
-		artboard.putColorInImage3(xIndex, yIndex, width, height, color);
+		artboard.putColorInImage2(xIndex, yIndex, width, height, color);
 
-		//blending can add many colors at once, possibly spanning rows, so count slots rather than columns
+		//blending can add many colors at once, so count every color appended
 		usedSlotsAfter = usedSlots(palette);
 		numberAddedColors = usedSlotsAfter - usedSlotsBefore;
 
@@ -99,7 +99,7 @@ import cs.csss.project.ArtboardPalette;
 
 	private static int usedSlots(ArtboardPalette palette) {
 
-		return palette.currentRow() * palette.width() + palette.currentCol();
+		return palette.appendCount();
 
 	}
 
